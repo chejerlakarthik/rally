@@ -53,7 +53,8 @@ export NOTIFICATIONS_DISABLED=true FRONTEND_URL=https://invalid.preview FIREBASE
 bash "$script_dir/notification-worker.sh" deploy
 grep -q -- '--no-allow-unauthenticated' "$MOCK_LOG"
 grep -q -- '--command=./notification-worker' "$MOCK_LOG"
-grep -q 'scheduler jobs create http rally-notifications-pr-81-health' "$MOCK_LOG"
+grep -F 'scheduler jobs create http rally-notifications-pr-81-minute ' "$MOCK_LOG" | grep -Fq -- '--schedule=0 */4 * * * --time-zone=UTC'
+grep -F 'scheduler jobs create http rally-notifications-pr-81-health ' "$MOCK_LOG" | grep -Fq -- '--schedule=2 */4 * * * --time-zone=UTC'
 ! grep -q synthetic-test-only "$MOCK_LOG"
 [[ ! -e "$(cat "$MOCK_ENV_PATH")" ]]
 export NOTIFICATIONS_DISABLED=false

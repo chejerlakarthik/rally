@@ -3,6 +3,7 @@
 set -euo pipefail
 
 : "${GCP_PROJECT_ID:?}" "${GCP_REGION:?}" "${NOTIFICATION_WORKER_SERVICE:?}"
+# Keep the existing job ID so deployments update it in place.
 worker_job="${NOTIFICATION_WORKER_SERVICE}-minute"
 action="${1:-deploy}"
 [[ "$NOTIFICATION_WORKER_SERVICE" =~ ^rally-notifications(-pr-[0-9]+)?$ ]] || { echo "Unexpected worker service name" >&2; exit 1; }
@@ -70,7 +71,7 @@ gcloud run services add-iam-policy-binding "$NOTIFICATION_WORKER_SERVICE" --proj
   --member="serviceAccount:${NOTIFICATION_SCHEDULER_EMAIL}" --role=roles/run.invoker --quiet
 worker_url=$(gcloud run services describe "$NOTIFICATION_WORKER_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" --format='value(status.url)')
 [[ "$worker_url" == https://*.run.app ]] || { echo "Invalid private worker URL" >&2; exit 1; }
-scheduler_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='* * * * *' --time-zone=Australia/Sydney \
+scheduler_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='0 */4 * * *' --time-zone=UTC \
   --uri="${worker_url}/internal/notifications/run" --http-method=POST --oidc-service-account-email="$NOTIFICATION_SCHEDULER_EMAIL" \
   --oidc-token-audience="$NOTIFICATION_WORKER_AUDIENCE" --attempt-deadline=60s --max-retry-attempts=3 --quiet)
 ensure_scheduler_job() {
@@ -87,7 +88,7 @@ ensure_scheduler_job() {
 ensure_scheduler_job "$worker_job" "${scheduler_flags[@]}"
 # Separate execution records expose failed drain invocations and persistent
 # backlog independently; health never sends push or initializes a provider.
-health_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='*/5 * * * *' --time-zone=Australia/Sydney \
+health_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='2 */4 * * *' --time-zone=UTC \
  --uri="${worker_url}/internal/notifications/health" --http-method=POST --oidc-service-account-email="$NOTIFICATION_SCHEDULER_EMAIL" \
  --oidc-token-audience="$NOTIFICATION_WORKER_AUDIENCE" --attempt-deadline=60s --max-retry-attempts=0 --quiet)
 ensure_scheduler_job "${NOTIFICATION_WORKER_SERVICE}-health" "${health_flags[@]}"
