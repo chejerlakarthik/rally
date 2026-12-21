@@ -27,9 +27,9 @@ export default function Dashboard() {
       if (active) { setUnsettled(data.items.filter(session => session.status !== 'cancelled')); setExpenseError(false); }
     }).catch(() => { if (active) setExpenseError(true); });
     void refresh();
+    // No interval: an idle open tab must not keep the serverless database awake.
     window.addEventListener('focus', refresh);
-    const timer = setInterval(refresh, 60_000);
-    return () => { active = false; clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => { active = false; window.removeEventListener('focus', refresh); };
   }, []);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [cancelledSessions, setCancelledSessions] = useState<Session[]>([]);
