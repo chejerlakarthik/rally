@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import AdminSettlement from './AdminSettlement';
@@ -329,4 +329,81 @@ it('never sends a row with no hours, and names the row that needs fixing', async
 
   await user.click(hour(1));
   await waitFor(() => expect(within(firstRow()).queryByRole('alert')).not.toBeInTheDocument());
+});
+
+
+describe('extra-hour court rate override', () => {
+  it('keeps the club default unless a rate is entered', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const hours = await screen.findByLabelText('Did you play on?');
+    expect(screen.queryByLabelText('Extra-hour court rate ($/hour)')).not.toBeInTheDocument();
+    await user.selectOptions(hours, '1');
+    const field = screen.getByLabelText('Extra-hour court rate ($/hour)');
+    expect(field).toHaveValue('');
+    expect(vi.mocked(api.previewSettlement).mock.lastCall?.[1]).not.toHaveProperty('extra_rate_cents');
+
+    fireEvent.change(field, { target: { value: '28.75' } });
+    await waitFor(() => expect(api.previewSettlement).toHaveBeenLastCalledWith('s1', expect.objectContaining({ extra_rate_cents: 2875 })));
+    fireEvent.change(field, { target: { value: '' } });
+    await waitFor(() => expect(vi.mocked(api.previewSettlement).mock.lastCall?.[1]).not.toHaveProperty('extra_rate_cents'));
+  });
+
+  it.each([['28.75', 2875], ['0', 0]])('previews and confirms a %s dollar rate in integer cents', async (value, cents) => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(await screen.findByLabelText('Did you play on?'), '1');
+    vi.mocked(api.previewSettlement).mockResolvedValue(makePreview({
+      fingerprint: 'custom-rate-reviewed',
+      totals: { court_cents: 6000 + cents, shuttle_cents: 0, shuttle_units: 0, charged_cents: 6000 + cents, surplus_cents: 0 },
+    }));
+    fireEvent.change(screen.getByLabelText('Extra-hour court rate ($/hour)'), { target: { value } });
+    await waitFor(() => expect(api.previewSettlement).toHaveBeenLastCalledWith('s1', expect.objectContaining({ extra_rate_cents: cents })));
+    const button = await screen.findByRole('button', { name: `Settle — charge $${cents === 0 ? '60.00' : '88.75'}` });
+    await user.click(button);
+    expect(api.settleSession).toHaveBeenCalledWith('s1', {
+      ...vi.mocked(api.previewSettlement).mock.lastCall?.[1],
+      expected_preview: 'custom-rate-reviewed',
+    });
+  });
+
+  it.each(['-1', '23.001', 'abc', '1e2', '9007199254740992', ' '])('blocks invalid rate %s without requesting a preview', async value => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(await screen.findByLabelText('Did you play on?'), '1');
+    await waitFor(() => expect(screen.getByRole('button', { name: /Settle — charge/ })).toBeEnabled());
+    const calls = vi.mocked(api.previewSettlement).mock.calls.length;
+    fireEvent.change(screen.getByLabelText('Extra-hour court rate ($/hour)'), { target: { value } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter a court rate');
+    expect(screen.getByRole('button', { name: 'Settle' })).toBeDisabled();
+    expect(api.previewSettlement).toHaveBeenCalledTimes(calls);
+    expect(api.settleSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves the rate across duration changes and omits it without extra hours', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const hours = await screen.findByLabelText('Did you play on?');
+    await user.selectOptions(hours, '1');
+    fireEvent.change(screen.getByLabelText('Extra-hour court rate ($/hour)'), { target: { value: '26' } });
+    await user.selectOptions(hours, '2');
+    await waitFor(() => expect(api.previewSettlement).toHaveBeenLastCalledWith('s1', expect.objectContaining({ extra_hours: 2, extra_rate_cents: 2600 })));
+    await user.selectOptions(hours, '0');
+    await waitFor(() => expect(vi.mocked(api.previewSettlement).mock.lastCall?.[1]).not.toHaveProperty('extra_rate_cents'));
+    await user.selectOptions(hours, '1');
+    expect(screen.getByLabelText('Extra-hour court rate ($/hour)')).toHaveValue('26');
+  });
+
+  it('blocks confirmation while the new rate is being previewed', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(await screen.findByLabelText('Did you play on?'), '1');
+    await waitFor(() => expect(screen.getByRole('button', { name: /Settle — charge/ })).toBeEnabled());
+    let resolvePreview!: (preview: SettlementPreview) => void;
+    vi.mocked(api.previewSettlement).mockImplementationOnce(() => new Promise(resolve => { resolvePreview = resolve; }));
+    fireEvent.change(screen.getByLabelText('Extra-hour court rate ($/hour)'), { target: { value: '27' } });
+    expect(screen.getByRole('button', { name: 'Settle' })).toBeDisabled();
+    resolvePreview(makePreview({ fingerprint: 'new-rate' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Settle — charge/ })).toBeEnabled());
+  });
 });
