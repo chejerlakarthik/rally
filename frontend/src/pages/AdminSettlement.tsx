@@ -50,6 +50,12 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
   const [revision, setRevision] = useState(0);
   const invalidCount = countOverride !== null && (!/^\d+$/.test(countOverride) || Number(countOverride) > 200);
   const [extraHours, setExtraHours] = useState(0);
+  const [extraRateOverride, setExtraRateOverride] = useState('');
+  const extraRateCents = parseDollarsToCents(extraRateOverride);
+  const hasExtraRateOverride = extraHours > 0 && extraRateOverride !== '';
+  const invalidExtraRate = hasExtraRateOverride && (
+    !/^\d+(?:\.\d{0,2})?$/.test(extraRateOverride) || !Number.isSafeInteger(extraRateCents)
+  );
   const [preview, setPreview] = useState<SettlementPreview | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -71,6 +77,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
     () => ({
       per_hour: true,
       extra_hours: extraHours,
+      ...(hasExtraRateOverride && !invalidExtraRate && { extra_rate_cents: extraRateCents }),
       ...(countOverride !== null && { actual_shuttles: Number(countOverride) }),
       lines: lines.map(({ user_id, guest_name, hours_played, comped }) => ({
         user_id,
@@ -81,7 +88,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
         comped,
       })),
     }),
-    [lines, extraHours, baseSlots, countOverride]
+    [lines, extraHours, baseSlots, countOverride, hasExtraRateOverride, invalidExtraRate, extraRateCents]
   );
 
   // Seed the form from the session's RSVPs, which is what the server would
@@ -139,7 +146,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
     setShortfall(null);
     // A row with no hours is flagged on the row itself; previewing it would
     // only return an error that does not say which row is wrong.
-    if (!sessionId || !lines.length || invalidCount || hasEmptyRow) return;
+    if (!sessionId || !lines.length || invalidCount || invalidExtraRate || hasEmptyRow) return;
     setError(null);
 
     let active = true;
@@ -159,7 +166,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
       }
     });
     return () => { active = false; };
-  }, [isLoading, sessionId, input, lines.length, invalidCount, hasEmptyRow, countOverride, revision]);
+  }, [isLoading, sessionId, input, lines.length, invalidCount, invalidExtraRate, hasEmptyRow, countOverride, revision]);
 
   const updateLine = (index: number, next: EditableLine) =>
     setLines((current) => current.map((line, i) => (i === index ? next : line)));
@@ -198,7 +205,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
   };
 
   const handleSettle = async () => {
-    if (!sessionId || !preview) return;
+    if (!sessionId || !preview || invalidExtraRate) return;
 
     setIsSettling(true);
     setError(null);
@@ -281,6 +288,21 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
           <option value={1}>Yes — one extra hour</option>
           <option value={2}>Yes — two extra hours</option>
         </select>
+        {extraHours > 0 && <div className="space-y-2">
+          <label className="label" htmlFor="extra-court-rate">Extra-hour court rate ($/hour)</label>
+          <input id="extra-court-rate" className="input" type="text" inputMode="decimal"
+            placeholder="Use club default" value={extraRateOverride}
+            aria-invalid={invalidExtraRate} aria-describedby="extra-court-rate-help"
+            disabled={isSettling}
+            onChange={event => {
+              setPreview(null);
+              setExtraRateOverride(event.target.value);
+            }} />
+          <p id="extra-court-rate-help" className="text-xs text-slate-500">
+            Leave blank to use the club default. An override applies to each extra hour for this session only.
+          </p>
+          {invalidExtraRate && <p role="alert">Enter a court rate of $0 or more, with at most two decimal places.</p>}
+        </div>}
         <label className="label" htmlFor="shuttles-used">Shuttles used</label>
         <input id="shuttles-used" className="input" type="number" min="0" max="200" step="1"
           value={countOverride ?? estimatedCount} aria-invalid={invalidCount}
@@ -329,7 +351,7 @@ function SettlementForm({ sessionId }: { sessionId?: string }) {
       <button
         type="button"
         className="btn-primary w-full"
-        disabled={!preview || isSettling || lines.length === 0}
+        disabled={!preview || invalidExtraRate || isSettling || lines.length === 0}
         onClick={handleSettle}
       >
         {isSettling
