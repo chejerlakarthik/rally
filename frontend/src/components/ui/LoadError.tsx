@@ -21,7 +21,7 @@ export default function LoadError({ message, onRetry, variant = 'card' }: LoadEr
     <div role="alert" className="card p-8 text-center">
       <AlertCircle aria-hidden="true" className="mx-auto mb-4 h-12 w-12 text-red-400" />
       <p className="font-medium text-slate-700">{message}</p>
-      <p className="mt-1 text-sm text-slate-500">Check your connection and try again.</p>
+      <p className="mt-1 text-sm text-slate-500">Try again in a moment.</p>
       <button type="button" onClick={onRetry} className="btn-outline mt-4">Retry</button>
     </div>
   );
