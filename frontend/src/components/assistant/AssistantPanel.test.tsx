@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import AssistantPanel from './AssistantPanel';
 import { api } from '../../services/api';
-import { expenseFixture } from './fixtures';
+import { expenseFixture } from '../../test/expense-fixture';
 import { useAuth } from '../../context/useAuth';
 vi.mock('../../services/api', () => ({ api: { assistantStatus: vi.fn(), askAssistant: vi.fn(), confirmExpense: vi.fn(), listMembers: vi.fn(), createGame: vi.fn() } }));
 vi.mock('../../context/useAuth', () => ({ useAuth: vi.fn() }));

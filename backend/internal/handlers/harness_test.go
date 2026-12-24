@@ -115,7 +115,7 @@ func newHarness(t *testing.T) *harness {
 		api.GET("/sessions/:id/settlement", settlementHandler.GetSessionSettlement)
 	}
 
-	admin := r.Group("/api/admin")
+	admin := r.Group("/api/admin", middleware.RequireApproved(), middleware.RequireAdmin())
 	{
 		admin.GET("/join-requests", adminHandler.ListJoinRequests)
 		admin.POST("/join-requests/:id/approve", adminHandler.ApproveJoinRequest)
@@ -267,22 +267,6 @@ func makeSession(t *testing.T, creator uuid.UUID, courts int) *models.Session {
 		t.Fatalf("failed to create session: %v", err)
 	}
 	return session
-}
-
-// eventually polls probe until it reports success or the deadline passes, and
-// returns its last value either way. Used for the fire-and-forget notification
-// fan-out, which returns before its rows are written.
-func eventually[T any](t *testing.T, probe func() (T, bool)) T {
-	t.Helper()
-
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		value, done := probe()
-		if done || time.Now().After(deadline) {
-			return value
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // countUsersWithAuth0ID counts user rows for a subject, for assertions about

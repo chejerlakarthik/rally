@@ -141,12 +141,11 @@ jobs:
             --allow-unauthenticated \
             --update-env-vars="NOTIFICATION_WORKER_ENABLED=${{ vars.NOTIFICATION_WORKER_ENABLED || 'false' }}" \
             --update-env-vars="OTEL_ENABLED=false" \
-            --remove-env-vars="SESSION_REMINDER_HOURS_24,SESSION_REMINDER_HOURS_12,DEADLINE_REMINDER_HOURS,OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
+            --remove-env-vars="SESSION_REMINDER_HOURS_24,SESSION_REMINDER_HOURS_12,DEADLINE_REMINDER_HOURS,TIMEZONE,NOTIFICATIONS_DISABLED_ALLOW_EMAIL,OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
             --remove-secrets="OTEL_EXPORTER_OTLP_HEADERS" \
             --update-env-vars="GIN_MODE=release" \
             --update-env-vars="NOTIFICATIONS_DISABLED=${{ vars.NOTIFICATIONS_DISABLED || 'true' }}" \
             --update-env-vars="INVITATION_TEST_EMAILS_ENABLED=${{ vars.INVITATION_TEST_EMAILS_ENABLED || 'false' }}" \
-            --update-env-vars="TIMEZONE=Australia/Sydney" \
             --update-env-vars="FRONTEND_URL=${{ secrets.FRONTEND_URL }}" \
             --update-env-vars="AUTH0_DOMAIN=${{ secrets.AUTH0_DOMAIN }}" \
             --update-env-vars="AUTH0_AUDIENCE=${{ secrets.AUTH0_AUDIENCE }}" \

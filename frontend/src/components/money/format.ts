@@ -18,6 +18,18 @@ export function formatCents(cents: number): string {
 }
 
 /**
+ * Integer cents as a plain dollars string for an input field, such as "29.00".
+ *
+ * The inverse of `parseDollarsToCents`, used to seed a form from recorded
+ * amounts. No currency sign and no grouping, so the value parses back exactly.
+ */
+export function centsToInput(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const absolute = Math.abs(cents);
+  return `${sign}${Math.trunc(absolute / 100)}.${(absolute % 100).toString().padStart(2, '0')}`;
+}
+
+/**
  * Convert a dollars-and-cents input string to integer cents.
  *
  * Done once, at the edge, so nothing downstream ever holds a float.

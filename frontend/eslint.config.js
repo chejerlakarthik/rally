@@ -35,9 +35,9 @@ export default tseslint.config(
     },
   },
 
-  // The FCM service worker gets its globals from importScripts, not a bundler.
+  // Public worker scripts run directly in a service worker.
   {
-    files: ['public/firebase-messaging-sw.js'],
+    files: ['public/firebase-messaging-sw.js', 'public/purge-api-cache.js'],
     extends: [js.configs.recommended],
     languageOptions: {
       globals: {

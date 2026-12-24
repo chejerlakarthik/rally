@@ -28,7 +28,6 @@ import type {
   RSVPReminderPreview, RSVPReminderBatch,
   MyBalance,
   PersonalSpend,
-  LedgerEntryView,
   LedgerActivityView,
   Transaction,
   BalanceCorrection,
@@ -38,6 +37,11 @@ import type {
   SettlementView,
   PastSession,
   ClubPosition,
+  AmendSeed,
+  AmendRequest,
+  AmendPreview,
+  AmendResult,
+  CorrectionRequest,
 } from '../types';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -152,24 +156,6 @@ class ApiService {
     return response.data;
   }
 
-  async updateRSVP(sessionId: string, status: SelectableRSVPStatus): Promise<RSVP> {
-    const response = await this.client.put<RSVP>(`/sessions/${sessionId}/rsvp`, { status });
-    return response.data;
-  }
-
-  async deleteRSVP(sessionId: string): Promise<void> {
-    await this.client.delete(`/sessions/${sessionId}/rsvp`);
-  }
-
-  async getMyRSVP(sessionId: string): Promise<RSVP | null> {
-    try {
-      const response = await this.client.get<RSVP>(`/sessions/${sessionId}/rsvp/me`);
-      return response.data;
-    } catch {
-      return null;
-    }
-  }
-
   // Admin - Join Requests
   async listJoinRequests(): Promise<User[]> {
     const response = await this.client.get<User[]>('/admin/join-requests');
@@ -227,11 +213,6 @@ class ApiService {
     return response.data;
   }
 
-  async updateUserRole(userId: string, role: string): Promise<User> {
-    const response = await this.client.put<User>(`/admin/users/${userId}/role`, { role });
-    return response.data;
-  }
-
   // Admin - Sessions
   async createSession(input: CreateSessionInput): Promise<Session> {
     const response = await this.client.post<Session>('/admin/sessions', input);
@@ -276,29 +257,10 @@ class ApiService {
     return response.data;
   }
 
-  // Notifications - Preferences
+  // Notifications
   async getMemberPushStatus(userId: string): Promise<MemberPushStatus> {
     const response = await this.client.get<MemberPushStatus>(`/admin/users/${userId}/push-notifications`);
     return response.data;
-  }
-
-  async getNotificationPreferences(): Promise<NotificationPreferences> {
-    const response = await this.client.get<NotificationPreferences>('/users/me/notifications');
-    return response.data;
-  }
-
-  async updateNotificationPreferences(updates: Partial<NotificationPreferences>): Promise<NotificationPreferences> {
-    const response = await this.client.put<NotificationPreferences>('/users/me/notifications', updates);
-    return response.data;
-  }
-
-  // Notifications - Push Tokens
-  async registerPushToken(token: string, deviceName?: string): Promise<void> {
-    await this.client.post('/users/me/push-tokens', { token, device_name: deviceName });
-  }
-
-  async unregisterPushToken(token?: string): Promise<void> {
-    await this.client.delete('/users/me/push-tokens', { data: { token } });
   }
 
   async sendTestPush(): Promise<PushTestResult> {
@@ -392,14 +354,6 @@ class ApiService {
     return response.data;
   }
 
-  async getMyEntries(limit = 50, offset = 0): Promise<{ items: LedgerEntryView[]; total: number }> {
-    const response = await this.client.get<{ items: LedgerEntryView[]; total: number }>(
-      '/accounts/me/entries',
-      { params: { limit, offset } }
-    );
-    return { items: response.data.items ?? [], total: response.data.total ?? 0 };
-  }
-
   async getLedgerActivity(scope: 'mine' | 'all', topupsOnly: boolean, limit = 50, offset = 0): Promise<{ items: LedgerActivityView[]; total: number }> {
     const response = await this.client.get<{ items: LedgerActivityView[]; total: number }>(
       '/accounts/activity',
@@ -410,16 +364,6 @@ class ApiService {
 
   async recordTopup(userId: string, amountCents: number, description?: string, occurredAt?: string): Promise<Transaction> {
     const response = await this.client.post<Transaction>('/admin/transactions/topup', {
-      user_id: userId,
-      amount_cents: amountCents,
-      description,
-      occurred_at: occurredAt,
-    });
-    return response.data;
-  }
-
-  async recordWithdrawal(userId: string, amountCents: number, description?: string, occurredAt?: string): Promise<Transaction> {
-    const response = await this.client.post<Transaction>('/admin/transactions/withdrawal', {
       user_id: userId,
       amount_cents: amountCents,
       description,
@@ -470,23 +414,38 @@ class ApiService {
     return response.data;
   }
 
-  async recordOpeningBalances(input: {
-    players: Array<{ user_id: string; balance_cents: number }>;
-    bank_cents: number;
-    court_credit_cents: number;
-    shuttle_stock: { units: number; amount_cents: number };
-    occurred_at?: string;
-  }): Promise<Transaction> {
-    const response = await this.client.post<Transaction>('/admin/transactions/opening-balances', input);
+  // Undo a transaction with its exact inverse. A session settlement is handed
+  // to the settlement reversal path by the server. The reason is required and
+  // the request ID makes a retry return the first result.
+  async reverseTransaction(transactionId: string, body: CorrectionRequest): Promise<Transaction> {
+    const response = await this.client.post<Transaction>(
+      `/admin/transactions/${transactionId}/reverse`,
+      body
+    );
     return response.data;
   }
 
-  // The only way to undo anything. There is no edit or delete endpoint.
-  async reverseTransaction(transactionId: string, description?: string): Promise<Transaction> {
-    const response = await this.client.post<Transaction>(
-      `/admin/transactions/${transactionId}/reverse`,
-      { description }
-    );
+  // --- Amend (spec 018) ---------------------------------------------------
+  //
+  // An amend reverses the current version and posts a replacement in one
+  // step. The form opens from the recorded inputs, previews every change and
+  // confirms with the preview's fingerprint.
+
+  async getAmendSeed(transactionId: string): Promise<AmendSeed> {
+    const response = await this.client.get<AmendSeed>(`/admin/transactions/${transactionId}/amend`);
+    return response.data;
+  }
+
+  async previewAmend(transactionId: string, body: AmendRequest): Promise<AmendPreview> {
+    const response = await this.client.post<AmendPreview>(`/admin/transactions/${transactionId}/amend/preview`, body);
+    return response.data;
+  }
+
+  async amendTransaction(
+    transactionId: string,
+    body: AmendRequest & CorrectionRequest & { expected_fingerprint: string }
+  ): Promise<AmendResult> {
+    const response = await this.client.post<AmendResult>(`/admin/transactions/${transactionId}/amend`, body);
     return response.data;
   }
 
@@ -514,10 +473,10 @@ class ApiService {
     return response.data;
   }
 
-  async reverseSettlement(settlementId: string, description?: string): Promise<Transaction> {
+  async reverseSettlement(settlementId: string, body: CorrectionRequest): Promise<Transaction> {
     const response = await this.client.post<Transaction>(
       `/admin/settlements/${settlementId}/reverse`,
-      { description }
+      body
     );
     return response.data;
   }
@@ -547,6 +506,11 @@ class ApiService {
 
   async confirmExpense(sessionId: string, input: ExpenseInput): Promise<{ id: string }> {
     const response = await this.client.post(`/admin/sessions/${sessionId}/expense`, input);
+    return response.data;
+  }
+
+  async cancelUnplayedSession(sessionId: string, reason: string): Promise<Session> {
+    const response = await this.client.post<Session>(`/admin/sessions/${sessionId}/expense/cancel`, { reason });
     return response.data;
   }
 

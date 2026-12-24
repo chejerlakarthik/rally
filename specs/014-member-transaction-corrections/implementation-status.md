@@ -1,13 +1,14 @@
 # Implementation audit: transaction corrections and shared expenses
 
-**Audited**: 2026-10-25
-**Code baseline**: current checkout `38eed32`; GitHub merged PR list checked live.
-**Purpose**: Identify completed work to reuse and the actual remaining delta.
+## Current implementation
 
-The completed checkboxes in [tasks.md](tasks.md) are scoped capabilities, not
-claims that every flow in a broad requirement is implemented. All original
-functional requirements remain acceptance targets. The baseline audit itself changed no application code. Subsequent PR 1 work is
-recorded separately below.
+Updated 24 December 2026. Shared expense entry shipped in #124. Native-session and
+shared-expense amendments and reversals shipped in #143, following
+[spec 018](../018-transaction-amend/spec.md). Reviewed top-up corrections and the
+remaining ledger type filters are still open. See [tasks.md](tasks.md#delivery-status).
+
+The remainder of this file records the 25 October audit of `38eed32` and the early
+foundation increments.
 
 ## Financial lock-order increment — 2026-11-02
 

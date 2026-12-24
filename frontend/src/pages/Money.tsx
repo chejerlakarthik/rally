@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, PiggyBank, ReceiptText } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
@@ -106,22 +106,31 @@ export default function Money() {
 
       {activeTab === 'balances' && (
         <div className="space-y-6">
+          {isAdmin && (
+            <FormDisclosure
+              label="Record top-up"
+              icon={<PiggyBank aria-hidden="true" className="h-5 w-5 text-emerald-700" />}
+              adjacentAction={
+                <Link className="btn-outline gap-2" to="/admin/expenses/new">
+                  <ReceiptText aria-hidden="true" className="h-5 w-5 text-amber-700" />
+                  Record expense
+                </Link>
+              }
+              successMessage="Top-up recorded."
+              onRecorded={() => {
+                window.dispatchEvent(new Event('rally:balances-changed'));
+                void load();
+              }}
+            >
+              {(actions) => <TopupForm members={balances} {...actions} />}
+            </FormDisclosure>
+          )}
           <BalancesList
             balances={balances}
             lowThresholdCents={lowThreshold}
             currentUserId={user?.id}
             canNudge={isAdmin}
           />
-          {isAdmin && <FormDisclosure label="Record top-up" successMessage="Top-up recorded." onRecorded={() => {
-            window.dispatchEvent(new Event('rally:balances-changed'));
-            void load();
-          }}>
-            {(actions) => <TopupForm members={balances} {...actions} />}
-          </FormDisclosure>}
-          {isAdmin && <div>
-            <Link className="btn-outline" to="/admin/expenses/new">Record expense</Link>
-            <p className="mt-2 text-sm text-slate-500">Split a meal, coffee or other bill that is not a session.</p>
-          </div>}
         </div>
       )}
 

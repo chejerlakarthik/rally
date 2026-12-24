@@ -128,8 +128,9 @@ jobs:
           # The service is created on the PR's first push and updated on later
           # ones. It serves its own latest revision, which is safe here: only
           # this PR's runs ever write to it. No inherited production settings
-          # exist to scrub, so the --remove-* flags the shared service needed
-          # are gone. The retry stays for a cancelled run that is still
+          # exist to scrub, so the --remove-env-vars and --remove-secrets flags
+          # that deploy.yml needs for the shared service are not used here. The
+          # retry stays for a cancelled run that is still
           # mid-write when its replacement arrives.
           .github/scripts/gcloud-retry-on-conflict.sh \
             gcloud run deploy "$PREVIEW_SERVICE_NAME" \
@@ -145,9 +146,7 @@ jobs:
             --update-env-vars="OTEL_ENABLED=false" \
             --update-env-vars="NOTIFICATIONS_DISABLED=true" \
             --update-env-vars="NOTIFICATION_WORKER_ENABLED=${{ vars.NOTIFICATION_WORKER_ENABLED || 'false' }}" \
-            --update-env-vars="NOTIFICATIONS_DISABLED_ALLOW_EMAIL=${{ secrets.ADMIN_EMAIL }}" \
             --update-env-vars="INVITATION_TEST_EMAILS_ENABLED=false" \
-            --update-env-vars="TIMEZONE=Australia/Sydney" \
             --update-env-vars="FRONTEND_URL=*" \
             --update-env-vars="AUTH0_DOMAIN=${{ secrets.AUTH0_DOMAIN }}" \
             --update-env-vars="AUTH0_AUDIENCE=${{ secrets.AUTH0_AUDIENCE }}" \

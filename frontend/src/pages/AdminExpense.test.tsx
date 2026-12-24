@@ -4,10 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import AdminExpense from './AdminExpense';
 import { api } from '../services/api';
-import { expenseFixture } from '../components/assistant/fixtures';
+import { expenseFixture } from '../test/expense-fixture';
 import type { ExpenseInput } from '../types';
 
-vi.mock('../services/api', () => ({ api: { getSession: vi.fn(), listBalances: vi.fn(), previewExpense: vi.fn(), confirmExpense: vi.fn() } }));
+vi.mock('../services/api', () => ({ api: { getSession: vi.fn(), listBalances: vi.fn(), previewExpense: vi.fn(), confirmExpense: vi.fn(), cancelUnplayedSession: vi.fn() } }));
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSession).mockResolvedValue({ session: { ...expenseFixture().session, session_date: '2026-10-01', rsvps: [{ user_id: 'u1', status: 'in' }, { user_id: 'u2', status: 'in' }, { user_id: 'u3', status: 'waitlisted' }] } } as never);
@@ -115,4 +115,87 @@ it('directs confirmed guest sessions to advanced settlement instead of omitting 
   expect(await screen.findByRole('link', { name: 'Open the advanced settlement form' })).toHaveAttribute('href', '/admin/sessions/s1/settle');
   expect(screen.queryByRole('button', { name: 'Preview expense' })).not.toBeInTheDocument();
   expect(api.previewExpense).not.toHaveBeenCalled();
+});
+
+it('requires explicit cancellation confirmation without expense inputs and hides expense controls afterwards', async () => {
+  vi.mocked(api.cancelUnplayedSession).mockResolvedValue({ status: 'cancelled' } as never);
+  const user = userEvent.setup(); show();
+  await user.click(await screen.findByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  expect(api.cancelUnplayedSession).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('Shuttles used')).not.toBeInTheDocument();
+  expect(screen.getByText(/No charges will be created/)).toHaveTextContent('no notifications will be sent');
+  await user.type(screen.getByLabelText('Cancellation reason (optional)'), '  No courts  ');
+  await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('No settlement required');
+  expect(api.cancelUnplayedSession).toHaveBeenCalledWith('s1', 'No courts');
+  expect(screen.queryByRole('button', { name: 'Preview expense' })).not.toBeInTheDocument();
+  expect(api.previewExpense).not.toHaveBeenCalled();
+  expect(api.confirmExpense).not.toHaveBeenCalled();
+});
+
+it('allows keeping the expense form without cancelling and discards any old preview', async () => {
+  const user = userEvent.setup(); show();
+  await user.type(await screen.findByLabelText('Shuttles used'), '8');
+  await user.click(screen.getByRole('button', { name: 'Preview expense' }));
+  await screen.findByRole('region', { name: 'Expense preview' });
+  await user.click(screen.getByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  await user.click(screen.getByRole('button', { name: 'Keep expense form' }));
+  expect(screen.getByLabelText('Shuttles used')).toHaveValue(8);
+  expect(screen.queryByRole('region', { name: 'Expense preview' })).not.toBeInTheDocument();
+  expect(api.cancelUnplayedSession).not.toHaveBeenCalled();
+});
+
+it('preserves the reason after a conflict and allows retry', async () => {
+  vi.mocked(api.cancelUnplayedSession).mockRejectedValueOnce({ response: { data: { message: 'This session has recorded game results.' } } }).mockResolvedValueOnce({ status: 'cancelled' } as never);
+  const user = userEvent.setup(); show();
+  await user.click(await screen.findByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  await user.type(screen.getByLabelText('Cancellation reason (optional)'), 'No courts');
+  await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('recorded game results');
+  expect(screen.getByLabelText('Cancellation reason (optional)')).toHaveValue('No courts');
+  await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('No settlement required');
+  expect(api.cancelUnplayedSession).toHaveBeenCalledTimes(2);
+});
+
+it('blocks duplicate cancellation submissions while saving', async () => {
+  vi.mocked(api.cancelUnplayedSession).mockReturnValue(new Promise(() => {}));
+  const user = userEvent.setup(); show();
+  await user.click(await screen.findByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  await user.dblClick(screen.getByRole('button', { name: 'Confirm cancellation' }));
+  expect(api.cancelUnplayedSession).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Keep expense form' })).toBeDisabled();
+});
+
+it('offers cancellation for an unplayed guest session', async () => {
+  vi.mocked(api.getSession).mockResolvedValue({ session: { ...expenseFixture().session, guest_rsvps: [{ guest_name: 'Sam', status: 'in' }] } } as never);
+  vi.mocked(api.cancelUnplayedSession).mockResolvedValue({ status: 'cancelled' } as never);
+  const user = userEvent.setup(); show();
+  await user.click(await screen.findByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  expect(screen.queryByRole('link', { name: 'Open the advanced settlement form' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('No settlement required');
+});
+
+it('shows an already cancelled session without expense controls', async () => {
+  vi.mocked(api.getSession).mockResolvedValue({ session: { ...expenseFixture().session, status: 'cancelled' } } as never);
+  show();
+  expect(await screen.findByText('No settlement required. This session is excluded from pending expenses.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Preview expense' })).not.toBeInTheDocument();
+});
+
+it('disables cancellation during expense confirmation', async () => {
+  vi.mocked(api.confirmExpense).mockReturnValue(new Promise(() => {}));
+  const user = userEvent.setup(); show();
+  await user.type(await screen.findByLabelText('Shuttles used'), '8');
+  await user.click(screen.getByRole('button', { name: 'Preview expense' }));
+  await user.click(await screen.findByRole('button', { name: /Confirm expense/ }));
+  expect(screen.getByRole('button', { name: /Session wasn’t played — mark as cancelled/ })).toBeDisabled();
+});
+
+it('allows cancellation even when the member list cannot load', async () => {
+  vi.mocked(api.listBalances).mockRejectedValue(new Error('offline'));
+  const user = userEvent.setup(); show();
+  await user.click(await screen.findByRole('button', { name: /Session wasn’t played — mark as cancelled/ }));
+  expect(screen.getByRole('button', { name: 'Confirm cancellation' })).toBeEnabled();
 });

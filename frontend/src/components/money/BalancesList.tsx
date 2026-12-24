@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import DeliveryStatus from '../notifications/DeliveryStatus';
-import { Bell, Loader2 } from 'lucide-react';
 import Avatar from '../ui/Avatar';
 import BalanceChip from './BalanceChip';
 import { balanceState, formatCents } from './format';
@@ -23,7 +22,7 @@ type NudgeStatus = {
 
 function apiMessage(error: unknown) {
   return (error as { response?: { data?: { message?: string } } })?.response?.data?.message
-    || 'Could not send the nudge. Please try again.';
+    || 'Could not send the reminder. Please try again.';
 }
 
 /**
@@ -82,51 +81,52 @@ export default function BalancesList({ balances, lowThresholdCents, currentUserI
       <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
         {ordered.map((balance) => {
           const nudgeStatus = nudges[balance.user_id];
+          const reminderDisabled = nudgeStatus?.state === 'sending' || nudgeStatus?.state === 'sent';
           const showNudge = canNudge
             && balance.user_id !== currentUserId
             && balance.balance_cents < 2000;
           return (
-            <li key={balance.user_id} className="flex items-start gap-3 px-4 py-3">
+            <li key={balance.user_id} className="grid min-h-[3.75rem] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-2 sm:gap-x-3 sm:px-4">
               <Avatar src={balance.profile_picture} name={balance.name} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-slate-800">
-                  {balance.name}
-                  {balance.user_id === currentUserId && (
-                    <span className="ml-2 text-xs font-normal text-slate-400">you</span>
-                  )}
-                </p>
-                {nudgeStatus?.message && (
+              <p className="truncate text-sm font-medium text-slate-800">
+                {balance.name}
+                {balance.user_id === currentUserId && (
+                  <span className="ml-2 text-xs font-normal text-slate-400">you</span>
+                )}
+              </p>
+              <div className="flex items-center gap-2">
+                {showNudge && (
+                  <button
+                    type="button"
+                    className="min-h-10 px-1 text-sm font-medium text-primary-700 enabled:hover:underline focus-visible:outline-primary-700 disabled:text-slate-500"
+                    disabled={reminderDisabled}
+                    aria-label={reminderDisabled ? undefined : `Remind ${balance.name} to top up`}
+                    onClick={() => void nudge(balance)}
+                  >
+                    {nudgeStatus?.state === 'sending'
+                      ? 'Sending…'
+                      : nudgeStatus?.state === 'sent'
+                        ? 'Recorded'
+                        : 'Remind'}
+                  </button>
+                )}
+                <BalanceChip
+                  cents={balance.balance_cents}
+                  state={balanceState(balance.balance_cents, lowThresholdCents)}
+                  compact
+                />
+              </div>
+              {nudgeStatus?.message && (
+                <div className="col-span-full sm:col-start-2 sm:col-end-4">
                   <p
                     role={nudgeStatus.state === 'error' ? 'alert' : 'status'}
                     className={`mt-1 text-xs ${nudgeStatus.state === 'error' ? 'text-red-600' : 'text-slate-500'}`}
                   >
                     {nudgeStatus.message}
                   </p>
-                )}
-                {canNudge && nudgeStatus?.notificationId && <DeliveryStatus notificationId={nudgeStatus.notificationId} />}
-              </div>
-              <div className="flex shrink-0 flex-col items-end gap-2">
-                <BalanceChip
-                  cents={balance.balance_cents}
-                  state={balanceState(balance.balance_cents, lowThresholdCents)}
-                  compact
-                />
-                {showNudge && (
-                  <button
-                    type="button"
-                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={nudgeStatus?.state === 'sending' || nudgeStatus?.state === 'sent'}
-                    onClick={() => void nudge(balance)}
-                    aria-label={`Nudge ${balance.name} to top up`}
-                  >
-                    {nudgeStatus?.state === 'sending'
-                      ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Sending…</>
-                      : nudgeStatus?.state === 'sent'
-                        ? 'Nudged'
-                        : <><Bell className="h-3.5 w-3.5" /> Nudge</>}
-                  </button>
-                )}
-              </div>
+                  {canNudge && nudgeStatus.notificationId && <DeliveryStatus notificationId={nudgeStatus.notificationId} />}
+                </div>
+              )}
             </li>
           );
         })}

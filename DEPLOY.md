@@ -98,14 +98,17 @@ columns that did not exist, and every preview wrote to real data.
 ### What closing a PR tears down
 
 `preview-cleanup.yml` deletes the Neon branch, deletes the PR's Cloud Run
-service, and deletes the Firebase Hosting preview channel. Its last step then
-re-checks the service and the channel and fails if either survives: every step
-before it tolerates "already gone", so without that check the job would report
-success whether or not anything was actually removed. For a PR whose preview was
-deployed before previews had their own services, it also removes the old `pr-N`
-tag from the production service. That is how the missing
-Hosting step went unnoticed — merged PRs kept serving a public preview until the
-7-day `expires` on the deploy caught up with them.
+service, and deletes the Firebase Hosting preview channel. For a PR whose
+preview was deployed before previews had their own services, it also removes the
+old `pr-N` tag from the production service, and only when that tag is present.
+It deletes the PR's private notification scheduler jobs and worker when they
+exist. Its last step then verifies that the branch, the service, the legacy tag,
+and the channel are gone, and that the private worker cleanup did not fail. A
+failed lookup fails verification: only a positive "not found" counts as gone.
+Every step before the last tolerates "already gone", so without that check the
+job would report success whether or not anything was actually removed. The
+manual sweep defaults to a dry run and selects Hosting channels and per-PR
+Cloud Run services only after confirming that their PRs are closed or merged.
 
 Two things outlive it, and are handled by `infra-retention.yml` rather than at
 PR-close time:
@@ -165,6 +168,13 @@ check the production `DATABASE_URL`: it reads
 
 ---
 
+## Terraform bootstrap
+
+The [Terraform configuration](infrastructure/) and [example inputs](infrastructure/terraform.tfvars.example)
+bootstrap a fresh environment. The example matches the Rally repository and deploy workflow names.
+Set the project and site IDs for the environment you are provisioning. For an existing environment,
+use the deployment workflows and verify the state and resource identities before applying Terraform.
+
 ## Step 1: Create Google Cloud Project
 
 ```bash
@@ -201,7 +211,6 @@ gcloud run deploy rally-api \
   --min-instances 0 \
   --allow-unauthenticated \
   --update-env-vars "GIN_MODE=release" \
-  --update-env-vars "TIMEZONE=Australia/Sydney" \
   --update-env-vars "OTEL_ENABLED=false" \
   --remove-env-vars "OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
   --remove-secrets "OTEL_EXPORTER_OTLP_HEADERS"
@@ -384,24 +393,22 @@ Ensure your Neon database allows connections from Cloud Run (it should by defaul
 gcloud builds list --limit=5
 gcloud builds log BUILD_ID
 ```
-## Push notifications (issue #49)
+## Push notifications
 
-Production sets `FIREBASE_PROJECT_ID`, while the old notification service only
-initialized FCM when `FIREBASE_CREDENTIALS` contained a private key. Production
-logs confirmed `Firebase credentials not configured, push notifications disabled`
-with `NOTIFICATIONS_DISABLED=false` on `rally-club-app/rally-club-api`.
-The FCM API was enabled, and the runtime account had the existing Editor role.
-The service now uses Application Default
-Credentials from the Cloud Run runtime account when a Firebase project is set.
-A JSON credentials override remains available for local use.
+When `FIREBASE_PROJECT_ID` is configured, FCM uses Application Default Credentials
+from the Cloud Run runtime account. Local development can supply a JSON credentials
+override through `FIREBASE_CREDENTIALS`.
 
 Before deployment, verify that the Firebase project's `fcm.googleapis.com` API is
 enabled and the **runtime** service account has `cloudmessaging.messages.create`
 (for example through `roles.firebasecloudmessaging.admin`). The GitHub deployer
-identity is not the runtime identity. Keep both notification pause controls in
-place; preview deployments must retain `NOTIFICATIONS_DISABLED=true`. Preview
-may set `NOTIFICATIONS_DISABLED_ALLOW_EMAIL` to the verified admin email so
-one account can test push delivery without contacting other members.
+identity is not the runtime identity. Preview deploys set
+`NOTIFICATIONS_DISABLED=true` for the API and worker. To verify a device as an
+approved admin, open **Profile → Push notifications**, enable the current device,
+and select **Send test notification**. The diagnostic sends only to the signed-in
+admin's enrolled devices, bypassing the deployment and club stops. Automatic
+events remain suppressed. The response reports provider acceptance. Check the
+device itself to confirm receipt.
 
 Frontend builds embed only the public Firebase web configuration in
 `firebase-messaging-sw.js`. The worker initializes on every start, including when
@@ -435,12 +442,19 @@ under request-based billing and is tracked in issue #99.
 
 ## Private notification worker
 
-Release 3 adds a private Cloud Run execution mode in the same backend image. Set repository variable `NOTIFICATION_WORKER_ENABLED=true` only after configuring `NOTIFICATION_WORKER_RUNTIME_EMAIL` (existing runtime account with FCM permission) and `NOTIFICATION_SCHEDULER_EMAIL` (dedicated existing scheduler identity). Enable Cloud Scheduler API and give the deploying identity permission to deploy the private service, set that service's invocation IAM and manage scheduler jobs; authorize it to act as the two configured accounts. The scheduler service agent needs the normal OIDC token-minting permission. Do not grant project-wide invocation access.
+The private notification worker runs from the same backend image as the API. Set repository variable `NOTIFICATION_WORKER_ENABLED=true` only after configuring `NOTIFICATION_WORKER_RUNTIME_EMAIL` (existing runtime account with FCM permission) and `NOTIFICATION_SCHEDULER_EMAIL` (dedicated existing scheduler identity). Enable Cloud Scheduler API and give the deploying identity permission to deploy the private service, set that service's invocation IAM and manage scheduler jobs; authorize it to act as the two configured accounts. The scheduler service agent needs the normal OIDC token-minting permission. Do not grant project-wide invocation access.
 
-The deployment script creates `rally-notifications` and its minute drain job plus a separate five-minute health job; PRs use independent `rally-notifications-pr-N` services, jobs, audiences and Neon databases, with delivery disabled and no API diagnostic allowlist. PR close deletes its scheduler before its worker. Worker deployments never mutate the public API service. Secret environment values go through a mode-600 temporary env file which is removed on exit. The worker does not migrate or expose member/admin/money routes.
+The deployment script creates `rally-notifications` and updates its existing drain and health jobs in place. Both run every twelve hours on UTC time. The drain starts at 00:00 and 12:00 UTC and the health check follows two minutes after each drain starts. This limits scheduled database access to two windows per day so the Neon free compute quota lasts the month. Push delivery and retries wait for the next drain. The second RSVP reminder is only valid between 60 hours before start and the RSVP deadline (default 50 hours), so a reminder whose window falls between runs is skipped. PRs use independent `rally-notifications-pr-N` services, jobs, audiences and Neon databases, with automatic delivery paused. PR close deletes its scheduler before its worker. Worker deployments never mutate the public API service. Secret environment values go through a mode-600 temporary env file which is removed on exit. The worker does not migrate or expose member/admin/money routes.
 
 The worker verifies Google's signed OIDC token, exact audience and verified scheduler email in addition to private Cloud Run IAM. An unauthenticated or member token cannot invoke it. Custom audiences permit the first deployment to start with a known audience before Cloud Run generates its URL: [Google Cloud custom audience documentation](https://docs.cloud.google.com/run/docs/configuring/custom-audiences).
 
-Release 3 moves the legacy reminder producer to the private scheduled worker before draining a bounded durable batch. The API starts no reminder timer. Production deployment and API startup reject enabled notifications while `NOTIFICATION_WORKER_ENABLED=false`. The supported preparatory deployment has `NOTIFICATIONS_DISABLED=true`; configure the two worker identities and Scheduler API/IAM, then set `NOTIFICATION_WORKER_ENABLED=true`. Its deployment must succeed before the new API revision is deployed. Enable delivery only after verifying the worker and both jobs. Queue delivery has no legacy fallback. Release 4 atomically records the reminder scanner cutover without rewriting stored deadlines; the legacy worker checks that persisted marker on each scan and then stops producing old reminders. The Release 4 private worker owns the replacement scan. The independent health job returns 503 when durable work is more than five minutes overdue, including when FCM initialization fails. Terminal failed, partial and uncertain drain outcomes emit ERROR aggregate logs even when the HTTP batch succeeds. Both jobs expose execution failures in Cloud Scheduler; configure operator alert routing for their failure logs before production activation. Health performs no delivery. Monitor these job failures; operational delivery stops remain effective. No exactly-once device arrival is promised.
+The API and production deployment require a provisioned worker when delivery is enabled.
+For initial setup, deploy with `NOTIFICATIONS_DISABLED=true`, configure the worker and Scheduler
+identities and IAM, then set `NOTIFICATION_WORKER_ENABLED=true`. Verify the worker and both jobs
+before enabling delivery. Only the private worker scans scheduled reminder stages. The explicit
+migration sets the rollout cutoff and retains it on repeated runs.
 
-Release 4 initializes the reminder-stage rollout cutoff and past-due skips without rewriting stored deadlines. Only the private worker scans the new 96/60-hour stages. Server startup does not migrate or scan. Closed, cancelled and historical windows remain closed; repeated migration retains the original cutoff. Verify synthetic Sydney/DST and post-scan rescheduling behavior before activation.
+The health job returns 503 when durable work is more than five minutes overdue, including
+when FCM initialization fails. Terminal failed, partial, and uncertain delivery outcomes emit
+aggregate error logs even when the drain succeeds. Configure operator alert routing for the
+Scheduler job logs before activating production delivery.

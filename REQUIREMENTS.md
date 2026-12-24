@@ -81,7 +81,6 @@ Player limits based on available courts:
 | `AUTH0_DOMAIN` | Auth0 tenant domain |
 | `AUTH0_CLIENT_ID` | Auth0 application client ID |
 | `AUTH0_AUDIENCE` | Auth0 API audience |
-| `TIMEZONE` | Default: `Australia/Sydney` |
 
 ### Time Zone
 - All session times and RSVP deadlines use **Australia/Sydney (AEST/AEDT)**

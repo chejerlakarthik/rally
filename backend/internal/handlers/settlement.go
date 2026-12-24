@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,23 +26,30 @@ func NewSettlementHandler(settlementService *services.SettlementService) *Settle
 // fill in the rest, and an admin setting the extra hours to zero explicitly is a
 // different statement from omitting them.
 type settlementRequest struct {
+	PerHour         bool     `json:"per_hour"`
+	ActualShuttles  *int     `json:"actual_shuttles"`
+	ExpectedPreview string   `json:"expected_preview"`
 	BaseHours       *float64 `json:"base_hours"`
 	BaseRateCents   *int64   `json:"base_rate_cents"`
 	ExtraHours      *float64 `json:"extra_hours"`
 	ExtraRateCents  *int64   `json:"extra_rate_cents"`
 	ShuttlesPerHour *float64 `json:"shuttles_per_hour"`
 	Lines           []struct {
-		UserID    string `json:"user_id"`
-		GuestName string `json:"guest_name"`
-		InBase    bool   `json:"in_base"`
-		InExtra   bool   `json:"in_extra"`
-		Comped    bool   `json:"comped"`
+		HoursPlayed []int  `json:"hours_played"`
+		UserID      string `json:"user_id"`
+		GuestName   string `json:"guest_name"`
+		InBase      bool   `json:"in_base"`
+		InExtra     bool   `json:"in_extra"`
+		Comped      bool   `json:"comped"`
 	} `json:"lines"`
 }
 
 func (r settlementRequest) toInput(sessionID, settledBy uuid.UUID) (services.SettleInput, error) {
 	in := services.SettleInput{
+		PerHour:         r.PerHour,
 		SessionID:       sessionID,
+		ActualShuttles:  r.ActualShuttles,
+		ExpectedPreview: r.ExpectedPreview,
 		BaseHours:       r.BaseHours,
 		BaseRateCents:   r.BaseRateCents,
 		ExtraHours:      r.ExtraHours,
@@ -62,11 +71,12 @@ func (r settlementRequest) toInput(sessionID, settledBy uuid.UUID) (services.Set
 			return services.SettleInput{}, err
 		}
 		lines = append(lines, services.LineInput{
-			UserID:    userID,
-			GuestName: line.GuestName,
-			InBase:    line.InBase,
-			InExtra:   line.InExtra,
-			Comped:    line.Comped,
+			HoursPlayed: line.HoursPlayed,
+			UserID:      userID,
+			GuestName:   line.GuestName,
+			InBase:      line.InBase,
+			InExtra:     line.InExtra,
+			Comped:      line.Comped,
 		})
 	}
 	in.Lines = lines
@@ -93,7 +103,10 @@ func (h *SettlementHandler) PreviewSettlement(c *gin.Context) {
 
 	var req settlementRequest
 	// A bare GET-style preview with no body is valid: it returns the default.
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid settlement input."})
+		return
+	}
 
 	input, err := req.toInput(sessionID, admin.ID)
 	if err != nil {
@@ -124,7 +137,10 @@ func (h *SettlementHandler) SettleSession(c *gin.Context) {
 	}
 
 	var req settlementRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid settlement input."})
+		return
+	}
 
 	input, err := req.toInput(sessionID, admin.ID)
 	if err != nil {
@@ -140,6 +156,7 @@ func (h *SettlementHandler) SettleSession(c *gin.Context) {
 
 	c.JSON(http.StatusCreated, gin.H{
 		"settlement":  settlement,
+		"hour_bands":  preview.HourBands,
 		"bands":       preview.Bands,
 		"totals":      preview.Totals,
 		"lines":       preview.Lines,
@@ -162,9 +179,21 @@ func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 	}
 
 	var req reverseRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid reversal input."})
+		return
+	}
 
-	txn, err := h.settlementService.ReverseSettlement(settlementID, req.Description, admin.ID)
+	reason := req.Reason
+	if reason == "" {
+		reason = req.Description
+	}
+	reason, err = services.ValidateCorrectionReason(reason)
+	if err != nil {
+		respondLedgerError(c, err)
+		return
+	}
+	txn, err := h.settlementService.ReverseSettlement(settlementID, reason, admin.ID)
 	if err != nil {
 		respondLedgerError(c, err)
 		return

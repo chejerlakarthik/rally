@@ -1,3 +1,4 @@
+import ThemeSwitch from '../components/ui/ThemeSwitch';
 import { useEffect, useState } from 'react';
 import { Users, Calendar, Trophy } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
@@ -20,6 +21,7 @@ export default function Home() {
             <img src="/badminton.svg" alt="" className="h-9 w-9" />
           </span>
           <span className="text-lg font-bold tracking-tight text-slate-950">Rally</span>
+          <ThemeSwitch />
         </header>
 
         <main className="py-12 text-center sm:py-20">

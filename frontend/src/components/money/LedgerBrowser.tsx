@@ -73,9 +73,9 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
       </div>
       <p className="text-sm text-slate-500">
         {mineOnly ? 'Your transactions' : 'All member transactions, including inactive members'}.
-        {' '}Expand a game to see each member’s share and balance.
+        {' '}Expand a game or shared expense to see each member’s share and balance.
       </p>
-      {entries.length > 0 && <LedgerList entries={entries} showMember={!mineOnly} userId={userId} onReversed={canReverse ? () => { setRetry((value) => value + 1); onChanged?.(); } : undefined} />}
+      {entries.length > 0 && <LedgerList entries={entries} showMember={!mineOnly} userId={userId} onChanged={canReverse ? () => { setRetry((value) => value + 1); onChanged?.(); } : undefined} />}
       {error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           Could not load transactions. Your history is still saved.
@@ -109,7 +109,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (val
     <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-slate-700">
       <input type="checkbox" role="switch" className="peer sr-only" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       <span className={`relative h-6 w-10 shrink-0 rounded-full transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-primary-500 peer-focus-visible:ring-offset-2 ${checked ? 'bg-primary-600' : 'bg-slate-300'}`} aria-hidden="true">
-        <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'}`} />
+        <span className={`absolute top-1 h-4 w-4 rounded-full bg-[#fff] shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'}`} />
       </span>
       {label}
     </label>

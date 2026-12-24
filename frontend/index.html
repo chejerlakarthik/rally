@@ -1,12 +1,23 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/badminton.svg" />
     <link rel="apple-touch-icon" href="/icons/icon-192x192.svg" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0891b2" />
+    <meta name="theme-color" content="#020617" />
+    <script>
+      // Restore the selected theme before the first paint.
+      try {
+        if (localStorage.getItem('rally-theme') === 'light') {
+          document.documentElement.classList.remove('dark');
+          document.querySelector('meta[name="theme-color"]').content = '#0891b2';
+        }
+      } catch {
+        // Keep the dark default when the browser blocks storage.
+      }
+    </script>
     <meta name="description" content="Rally - Badminton Club Management App" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

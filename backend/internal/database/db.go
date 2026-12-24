@@ -83,6 +83,15 @@ func Migrate() error {
 		return err
 	}
 
+	// charge_lines.in_base used to default to true. GORM then skipped a false
+	// value on insert, so a line that played only extra hours was stored as in
+	// the standard hours. AutoMigrate does not drop a default when the tag is
+	// removed, so drop it here. Every writer sets the column explicitly, and
+	// DROP DEFAULT is a no-op when there is none.
+	if err := DB.Exec("ALTER TABLE charge_lines ALTER COLUMN in_base DROP DEFAULT").Error; err != nil {
+		return err
+	}
+
 	// Additive lifecycle schema only: existing IDs, token addresses, owners,
 	// timestamps and preference flags are not rewritten or translated.
 	if err := applyPushDeviceConstraints(); err != nil {

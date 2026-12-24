@@ -13,7 +13,9 @@ if [[ "$*" == *'scheduler jobs describe'* ]]; then
  echo NOT_FOUND >&2; exit 1
 fi
 if [[ "$*" == *'run services describe'* ]]; then
- if [[ "${MOCK_WORKER:-absent}" == absent ]]; then echo NOT_FOUND >&2; exit 1; fi
+ if [[ "${MOCK_RUN_FAILURE:-}" == permission ]]; then echo 'ERROR: (gcloud.run.services.describe) PERMISSION_DENIED: Permission denied' >&2; exit 1; fi
+ # The real Cloud Run wording for a missing service has no NOT_FOUND in it.
+ if [[ "${MOCK_WORKER:-absent}" == absent ]]; then echo "ERROR: (gcloud.run.services.describe) Cannot find service [${NOTIFICATION_WORKER_SERVICE}]" >&2; exit 1; fi
  printf 'https://worker.example.run.app\n'
 fi
 if [[ "$*" == *'run deploy'* ]]; then
@@ -37,6 +39,12 @@ export GCP_PROJECT_ID=synthetic GCP_REGION=australia-southeast1 NOTIFICATION_WOR
 : > "$MOCK_LOG"
 bash "$script_dir/notification-worker.sh" cleanup
 ! grep -q scheduler "$MOCK_LOG"
+# A Cloud Run error that is not "missing" must not count as cleaned up.
+if MOCK_RUN_FAILURE=permission bash "$script_dir/notification-worker.sh" cleanup >/dev/null 2>&1; then echo 'Cloud Run permission failure claimed cleanup success' >&2; exit 1; fi
+# Enabled with nothing provisioned: every resource is already gone.
+: > "$MOCK_LOG"
+NOTIFICATION_WORKER_ENABLED=true bash "$script_dir/notification-worker.sh" cleanup
+! grep -q 'delete' "$MOCK_LOG"
 # Disabling after provisioning still removes jobs before the existing worker.
 export MOCK_WORKER=exists NOTIFICATION_WORKER_ENABLED=false
 : > "$MOCK_LOG"
@@ -53,7 +61,8 @@ export NOTIFICATIONS_DISABLED=true FRONTEND_URL=https://invalid.preview FIREBASE
 bash "$script_dir/notification-worker.sh" deploy
 grep -q -- '--no-allow-unauthenticated' "$MOCK_LOG"
 grep -q -- '--command=./notification-worker' "$MOCK_LOG"
-grep -q 'scheduler jobs create http rally-notifications-pr-81-health' "$MOCK_LOG"
+grep -F 'scheduler jobs create http rally-notifications-pr-81-minute ' "$MOCK_LOG" | grep -Fq -- '--schedule=0 */12 * * * --time-zone=UTC'
+grep -F 'scheduler jobs create http rally-notifications-pr-81-health ' "$MOCK_LOG" | grep -Fq -- '--schedule=2 */12 * * * --time-zone=UTC'
 ! grep -q synthetic-test-only "$MOCK_LOG"
 [[ ! -e "$(cat "$MOCK_ENV_PATH")" ]]
 export NOTIFICATIONS_DISABLED=false

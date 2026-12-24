@@ -151,21 +151,21 @@ func TestGameActivityNativeGuestCompedAndSameDaySessions(t *testing.T) {
 	if _, err := f.settlement.ReverseSettlement(first.ID, "test correction", f.admin.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Spec 018: the reversal belongs to the settlement's chain, so it is shown
+	// inside the reversed game row rather than as a row of its own.
 	activities, total, err = f.ledger.Activity(LedgerHistoryFilter{Limit: 200})
-	if err != nil || total != 3 {
+	if err != nil || total != 2 {
 		t.Fatalf("correction %+v/%d: %v", activities, total, err)
 	}
-	reversals := 0
 	for _, a := range activities {
 		if a.Entry != nil && a.Entry.Kind == models.TxnReversal {
-			reversals++
+			t.Fatal("a chained reversal is listed as its own row")
 		}
-		if a.Game != nil && a.Game.SessionID == first.SessionID && !a.Game.Reversed {
-			t.Fatal("missing reversal label")
+		if a.Game != nil && a.Game.SessionID == first.SessionID {
+			if !a.Game.Reversed || len(a.Game.History) != 1 || a.Game.History[0].Action != "reversed" || a.Game.History[0].Reason != "test correction" {
+				t.Fatalf("missing reversal label or history: %+v", a.Game)
+			}
 		}
-	}
-	if reversals != 1 {
-		t.Fatalf("reversals %d", reversals)
 	}
 }
 

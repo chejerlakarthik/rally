@@ -2,6 +2,13 @@ package database
 
 import "gorm.io/gorm"
 
+// moneyOperationActionTarget lists every reviewed action and whether it names
+// an original transaction. amend_transaction was added by spec 018; databases
+// created before then are brought up to date by upgradeMoneyOperationActions.
+const moneyOperationActionTarget = `CHECK (
+			(action = 'create_shared_expense' AND target_transaction_id IS NULL)
+			OR (action IN ('correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement', 'amend_transaction') AND target_transaction_id IS NOT NULL))`
+
 func prepareMemberMoneyMigration(db *gorm.DB) error {
 	return db.Exec(`CREATE SEQUENCE IF NOT EXISTS money_operations_sequence AS bigint`).Error
 }
@@ -15,9 +22,7 @@ func applyMemberMoneyConstraints(db *gorm.DB) error {
 		{"money_operations", "fk_money_operations_target_transaction", `FOREIGN KEY (target_transaction_id) REFERENCES transactions(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED`},
 		{"transactions", "fk_transactions_money_operation", `FOREIGN KEY (money_operation_id) REFERENCES money_operations(id) ON DELETE RESTRICT`},
 		{"money_operations", "money_operations_valid_id", `CHECK (id <> '00000000-0000-0000-0000-000000000000'::uuid)`},
-		{"money_operations", "money_operations_action_target", `CHECK (
-			(action = 'create_shared_expense' AND target_transaction_id IS NULL)
-			OR (action IN ('correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement') AND target_transaction_id IS NOT NULL))`},
+		{"money_operations", "money_operations_action_target", moneyOperationActionTarget},
 		{"money_operations", "money_operations_payload", `CHECK (payload_hash ~ '^[0-9a-f]{64}$' AND jsonb_typeof(canonical_payload) = 'object')`},
 		{"money_operations", "money_operations_response", `CHECK (
 			(response_status IS NULL AND response_body IS NULL)
@@ -39,6 +44,15 @@ func applyMemberMoneyConstraints(db *gorm.DB) error {
 		}
 	}
 	statements := []string{
+		// Replace an action check created before amend_transaction existed. The
+		// new check only widens the old one, so no stored row can fail it.
+		`DO $migration$ BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'money_operations'::regclass
+				AND conname = 'money_operations_action_target' AND pg_get_constraintdef(oid) LIKE '%amend_transaction%') THEN
+				ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target;
+				ALTER TABLE money_operations ADD CONSTRAINT money_operations_action_target ` + moneyOperationActionTarget + `;
+			END IF;
+		END $migration$`,
 		`ALTER SEQUENCE money_operations_sequence OWNED BY money_operations.sequence`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_money_operations_sequence ON money_operations (sequence)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_money_operation_step ON transactions (money_operation_id, operation_step)`,
