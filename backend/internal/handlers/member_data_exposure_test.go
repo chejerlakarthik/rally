@@ -37,9 +37,13 @@ type sentinelMember struct {
 	email string
 	phone string
 	sub   string
+	// names are email addresses stored as this member's name and nickname.
+	names []string
 }
 
-func (m sentinelMember) values() []string { return []string{m.email, m.phone, m.sub} }
+func (m sentinelMember) values() []string {
+	return append([]string{m.email, m.phone, m.sub}, m.names...)
+}
 
 var sentinelSeq int
 
@@ -93,6 +97,17 @@ func newExposureScenario(t *testing.T) *exposureScenario {
 	s.admin = makeSentinelMember(t, "Avery Admin", models.RoleAdmin, models.MembershipApproved)
 	s.caller = makeSentinelMember(t, "Casey Caller", models.RolePlayer, models.MembershipApproved)
 	s.victim = makeSentinelMember(t, "Vic Victim", models.RolePlayer, models.MembershipApproved)
+	// The other member's stored name and nickname are email addresses, written
+	// straight to the row the way a direct SQL fix or an import could, past the
+	// validation every form applies. They appear in the roster, as a player, a
+	// guest payer, a settlement line, a game, a top-up and a shared expense
+	// below, and must not reach another member through any of them.
+	s.victim.names = []string{"vic.fullname-leak@names.invalid", "vic.nickname-leak@names.invalid"}
+	if err := database.DB.Model(&models.User{}).Where("id = ?", s.victim.user.ID).
+		Updates(map[string]any{"name": s.victim.names[0], "nickname": s.victim.names[1]}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.victim.user.Name, s.victim.user.Nickname = s.victim.names[0], s.victim.names[1]
 	s.third = makeSentinelMember(t, "Toni Third", models.RolePlayer, models.MembershipApproved)
 	s.fourth = makeSentinelMember(t, "Fran Fourth", models.RolePlayer, models.MembershipApproved)
 	s.pending = makeSentinelMember(t, "Pat Pending", models.RolePending, models.MembershipPending)
@@ -383,6 +398,36 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 		}
 	}
 
+	t.Run("a name that is an email address reaches members cut at the @", func(t *testing.T) {
+		var roster []struct {
+			ID          uuid.UUID `json:"id"`
+			Name        string    `json:"name"`
+			Nickname    string    `json:"nickname"`
+			DisplayName string    `json:"display_name"`
+		}
+		h.as(s.caller.user).get("/api/users").expect(http.StatusOK).decode(&roster)
+		for _, row := range roster {
+			if row.ID != s.victim.user.ID {
+				continue
+			}
+			if row.Name != "vic.fullname-leak" || row.Nickname != "vic.nickname-leak" || row.DisplayName != "vic.nickname-leak" {
+				t.Errorf("/api/users: name %q nickname %q display_name %q", row.Name, row.Nickname, row.DisplayName)
+			}
+		}
+		var balances struct {
+			Items []struct {
+				UserID uuid.UUID `json:"user_id"`
+				Name   string    `json:"name"`
+			} `json:"items"`
+		}
+		h.as(s.caller.user).get("/api/accounts").expect(http.StatusOK).decode(&balances)
+		for _, row := range balances.Items {
+			if row.UserID == s.victim.user.ID && row.Name != "vic.nickname-leak" {
+				t.Errorf("/api/accounts: name %q, want the SQL display name cut at the @", row.Name)
+			}
+		}
+	})
+
 	t.Run("member reads", func(t *testing.T) {
 		for path, probe := range memberReads {
 			for _, url := range probe.urls(s) {
@@ -477,6 +522,8 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 					allowedKeys = []string{"email", "phone_number"}
 					for _, m := range s.everyone {
 						allowedValues = append(allowedValues, m.email, m.phone)
+						// Admin member management shows the stored name as it is.
+						allowedValues = append(allowedValues, m.names...)
 					}
 				}
 				// The old-client shim keeps an auth0_id key on the two member
@@ -500,6 +547,8 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 	t.Run("admin member management still shows email and phone", func(t *testing.T) {
 		type member struct {
 			ID          uuid.UUID `json:"id"`
+			Name        string    `json:"name"`
+			DisplayName string    `json:"display_name"`
 			Email       string    `json:"email"`
 			PhoneNumber string    `json:"phone_number"`
 			HasSignedIn *bool     `json:"has_signed_in"`
@@ -533,6 +582,12 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 			if got.Auth0ID == nil || *got.Auth0ID != legacy {
 				t.Errorf("/api/admin/users: %s auth0_id = %v, want the old-client placeholder %q", want.user.Name, got.Auth0ID, legacy)
 			}
+		}
+
+		// An admin sees the stored name, so a bad row can be found and fixed,
+		// but the display name is cut like everywhere else.
+		if got := find(roll, s.victim); got.Name != s.victim.names[0] || got.DisplayName != "vic.nickname-leak" {
+			t.Errorf("/api/admin/users: name %q display_name %q for the member whose name is an address", got.Name, got.DisplayName)
 		}
 
 		var requests []member

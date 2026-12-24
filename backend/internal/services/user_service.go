@@ -249,6 +249,9 @@ func (s *UserService) UpdateProfile(userID uuid.UUID, input UpdateProfileInput) 
 		}
 		if input.Nickname != nil {
 			nickname := strings.TrimSpace(*input.Nickname)
+			if err := validateTypedName("", nickname); err != nil {
+				return nil, err
+			}
 			if len([]rune(nickname)) > MaxNicknameLength {
 				return nil, fmt.Errorf("a nickname can be at most %d characters", MaxNicknameLength)
 			}
@@ -385,6 +388,9 @@ func (s *UserService) InviteMember(input InviteMemberInput) (*models.User, error
 	if name == "" {
 		return nil, errors.New("name is required")
 	}
+	if err := validateTypedName(name, input.Nickname); err != nil {
+		return nil, err
+	}
 
 	existing, err := s.FindByEmail(email)
 	if err != nil {
@@ -451,9 +457,15 @@ func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberIn
 			if name == "" {
 				return nil, errors.New("name cannot be empty")
 			}
+			if err := validateTypedName(name, ""); err != nil {
+				return nil, err
+			}
 			fields["name"] = name
 		}
 		if input.Nickname != nil {
+			if err := validateTypedName("", *input.Nickname); err != nil {
+				return nil, err
+			}
 			fields["nickname"] = strings.TrimSpace(*input.Nickname)
 		}
 		if input.PhoneNumber != nil {
@@ -710,6 +722,25 @@ func syncAccountName(tx *gorm.DB, user *models.User) error {
 	return tx.Model(&models.Account{}).
 		Where("user_id = ? AND kind = ?", user.ID, models.AccountKindPlayer).
 		Update("name", user.DisplayName()).Error
+}
+
+// ErrNameHasAddress and ErrNicknameHasAddress refuse a typed name that holds an
+// email address. Names and nicknames are shown to every member, so an address
+// in one would hand it to the whole club. A typed value is refused with a
+// sentence the person can act on, never silently rewritten.
+var (
+	ErrNameHasAddress     = errors.New("a name cannot contain an email address or the @ sign")
+	ErrNicknameHasAddress = errors.New("a nickname cannot contain an email address or the @ sign")
+)
+
+func validateTypedName(name, nickname string) error {
+	if models.HasAddress(name) {
+		return ErrNameHasAddress
+	}
+	if models.HasAddress(nickname) {
+		return ErrNicknameHasAddress
+	}
+	return nil
 }
 
 func validateEmail(email string) error {

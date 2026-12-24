@@ -304,3 +304,60 @@ func TestRoster_AddsApprovedStatusWithoutChangingTheNestedShape(t *testing.T) {
 		t.Errorf("a nested member carries membership_status: %s", nested)
 	}
 }
+
+func TestWithoutAddress_CutsAtTheFirstAtSign(t *testing.T) {
+	for in, want := range map[string]string{
+		"first.last@x.com":   "first.last",
+		"Sam @ Work":         "Sam",
+		"@handle":            "",
+		"":                   "",
+		"  Jo Bloggs  ":      "Jo Bloggs",
+		"José Álvarez":       "José Álvarez",
+		"李小龍":                "李小龍",
+		"josé@example.com":   "josé",
+		"a@b@c.com":          "a",
+		"Zoë\u00a0@ example": "Zoë",
+	} {
+		if got := WithoutAddress(in); got != want {
+			t.Errorf("WithoutAddress(%q) = %q, want %q", in, got, want)
+		}
+		if strings.Contains(WithoutAddress(in), "@") {
+			t.Errorf("WithoutAddress(%q) still holds an @", in)
+		}
+		if HasAddress(in) != strings.Contains(in, "@") {
+			t.Errorf("HasAddress(%q) is wrong", in)
+		}
+	}
+}
+
+// Read side, whatever the row holds: no public form of a member carries an
+// address, and the admin detail still shows what is stored.
+func TestPublicForms_NeverEmitAnAddressStoredAsAName(t *testing.T) {
+	for _, tc := range []struct {
+		name, nickname                      string
+		wantName, wantNickname, wantDisplay string
+	}{
+		{"first.last@x.com", "", "first.last", "", "first.last"},
+		{"Jo Bloggs", "jo@x.com", "Jo Bloggs", "jo", "jo"},
+		{"Jo Bloggs", "@handle", "Jo Bloggs", "", "Jo"},
+		{"@handle", "", "", "", FallbackDisplayName},
+		{"Sam Lee @ Work", "", "Sam Lee", "", "Sam"},
+		{"José Álvarez", "", "José Álvarez", "", "José"},
+	} {
+		user := User{Name: tc.name, Nickname: tc.nickname}
+		public := user.Public()
+		if public.Name != tc.wantName || public.Nickname != tc.wantNickname || public.DisplayName != tc.wantDisplay {
+			t.Errorf("%q/%q: public = %+v", tc.name, tc.nickname, public)
+		}
+		raw, _ := json.Marshal(user)
+		if strings.Contains(string(raw), "@") {
+			t.Errorf("%q/%q: encoded member holds an @: %s", tc.name, tc.nickname, raw)
+		}
+		if strings.Contains(user.DisplayName(), "@") || strings.Contains(user.PublicName(), "@") {
+			t.Errorf("%q/%q: DisplayName or PublicName holds an @", tc.name, tc.nickname)
+		}
+		if detail := user.Detail(); detail.Name != tc.name || detail.Nickname != tc.nickname {
+			t.Errorf("%q/%q: the admin detail must show the stored values, got %+v", tc.name, tc.nickname, detail)
+		}
+	}
+}

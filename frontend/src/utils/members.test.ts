@@ -14,6 +14,13 @@ describe('displayName', () => {
     expect(displayName({ name: 'Priya Raman', nickname: 'Ace', display_name: 'Priya' })).toBe('Ace');
   });
 
+  it('never shows an email address stored as a name or nickname', () => {
+    expect(displayName({ name: 'first.last@example.com', nickname: '' })).toBe('first.last');
+    expect(displayName({ name: 'Jo Bloggs', nickname: 'jo@example.com' })).toBe('jo');
+    expect(displayName({ name: 'Jo Bloggs', nickname: '@handle' })).toBe('Jo');
+    expect(displayName({ name: '@handle', nickname: '', display_name: 'Member' })).toBe('Member');
+  });
+
   it('falls back to the first name, which is what people are called courtside', () => {
     expect(displayName({ name: 'Priya Raman', nickname: '' })).toBe('Priya');
   });

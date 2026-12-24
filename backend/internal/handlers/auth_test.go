@@ -86,6 +86,22 @@ func TestCallback_DoesNotStoreAnEmailAddressAsTheName(t *testing.T) {
 	}
 }
 
+// A provider name with nothing before the "@" cuts to nothing. Sync must then
+// keep the name the member already has, not blank it.
+func TestCallback_KeepsTheStoredNameWhenTheProviderNameCutsToNothing(t *testing.T) {
+	h := newHarness(t)
+	player := makePlayer(t)
+
+	var body struct {
+		User models.MemberDetail `json:"user"`
+	}
+	h.as(player).post("/api/auth/callback", map[string]string{"name": "@handle"}).
+		expect(http.StatusOK).decode(&body)
+	if body.User.Name != player.Name {
+		t.Fatalf("expected the stored name %q to be kept, got %q", player.Name, body.User.Name)
+	}
+}
+
 func TestCallback_AcceptsAnEmptyBody(t *testing.T) {
 	h := newHarness(t)
 	player := makePlayer(t)

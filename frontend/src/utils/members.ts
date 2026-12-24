@@ -14,7 +14,17 @@ import type { PublicMember, User } from '../types';
  */
 export function displayName(user?: Pick<PublicMember, 'name' | 'nickname' | 'display_name'> | null): string {
   if (!user) return '';
-  return user.nickname?.trim() || firstName(user.name) || user.display_name?.trim() || '';
+  return withoutAddress(user.nickname ?? '') || firstName(withoutAddress(user.name)) || user.display_name?.trim() || '';
+}
+
+/**
+ * Drops everything from the first "@" on, then trims. A name or nickname is
+ * shown to every member, so an email address stored as one must not be. The
+ * server refuses such a value and cuts it on read; this is the same rule, kept
+ * in step with `models.WithoutAddress`.
+ */
+export function withoutAddress(value: string): string {
+  return value.split('@')[0].trim();
 }
 
 /**

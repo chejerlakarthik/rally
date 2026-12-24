@@ -235,3 +235,41 @@ func TestUpdateMe_RejectsAnOverlongNickname(t *testing.T) {
 		"nickname": strings.Repeat("x", 101),
 	}).expect(http.StatusBadRequest)
 }
+
+// KAR-15: a name or nickname is shown to every member, so one that holds an
+// email address is refused wherever a person types it, with a sentence the
+// form can show.
+func TestTypedNames_RefuseAnEmailAddress(t *testing.T) {
+	h := newHarness(t)
+	admin, player := makeAdmin(t), makePlayer(t)
+	const nameMessage = "a name cannot contain an email address or the @ sign"
+	const nicknameMessage = "a nickname cannot contain an email address or the @ sign"
+
+	for name, tc := range map[string]struct {
+		res  *response
+		want string
+	}{
+		"invite name":         {h.as(admin).post("/api/admin/users", map[string]any{"email": "a@example.com", "name": "someone@example.com"}), nameMessage},
+		"invite nickname":     {h.as(admin).post("/api/admin/users", map[string]any{"email": "b@example.com", "name": "Sam Lee", "nickname": "Sam @ Work"}), nicknameMessage},
+		"admin edit name":     {h.as(admin).put("/api/admin/users/"+player.ID.String(), map[string]any{"name": "someone@example.com"}), nameMessage},
+		"admin edit nickname": {h.as(admin).put("/api/admin/users/"+player.ID.String(), map[string]any{"nickname": "@handle"}), nicknameMessage},
+		"own nickname":        {h.as(player).put("/api/users/me", map[string]any{"nickname": "me@example.com"}), nicknameMessage},
+	} {
+		if got := tc.res.expect(http.StatusBadRequest).errorMessage(); got != tc.want {
+			t.Errorf("%s: error %q, want %q", name, got, tc.want)
+		}
+	}
+
+	var stored models.User
+	if err := database.DB.First(&stored, "id = ?", player.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != player.Name || stored.Nickname != "" {
+		t.Errorf("a refused edit changed the row: name %q nickname %q", stored.Name, stored.Nickname)
+	}
+	var invited int64
+	database.DB.Model(&models.User{}).Where("email IN ?", []string{"a@example.com", "b@example.com"}).Count(&invited)
+	if invited != 0 {
+		t.Errorf("a refused invite created %d member(s)", invited)
+	}
+}

@@ -236,6 +236,11 @@ one, so classify each new GET route there. Two fields exist only for clients old
 KAR-15 release and can go once that frontend has been live for a release: `auth0_id` on admin
 member management (always `""` or `invite:pending`, never the subject) and
 `membership_status: "approved"` on the `GET /api/users` roster items.
+A name or nickname must never hold an email address, because both are shown to every member.
+Typed values (admin invite, admin edit, own profile) are refused with a 400; provider names are cut
+at the first "@" (`models.WithoutAddress`). The same cut runs on every read: `DisplayName()`,
+`PublicName()`, `Public()`, `displayNameSQL` in `services` and `withoutAddress` in the frontend.
+Use those, not `u.Name` or a hand-written `split_part`, when a name goes to a member.
 
 **Display names**: `User.DisplayName()` — the nickname a member chose, else their **first name**
 — is what should reach a screen; the full `Name` is for identifying them. Members set their own

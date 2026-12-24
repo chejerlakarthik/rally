@@ -117,7 +117,7 @@ func (u User) Public() PublicMember {
 		display = FallbackDisplayName
 	}
 	return PublicMember{
-		ID: u.ID, Name: u.Name, Nickname: u.Nickname, DisplayName: display, ProfilePicture: u.ProfilePicture,
+		ID: u.ID, Name: u.PublicName(), Nickname: WithoutAddress(u.Nickname), DisplayName: display, ProfilePicture: u.ProfilePicture,
 	}
 }
 
@@ -196,15 +196,31 @@ func (u User) MarshalJSON() ([]byte, error) {
 	return json.Marshal(u.Public())
 }
 
+// WithoutAddress is the one rule for keeping an email address out of a name:
+// everything from the first "@" on is dropped, and the rest is trimmed. So
+// "first.last@x.com" becomes "first.last", "Sam @ Work" becomes "Sam", and
+// "@handle" becomes empty. A value with no "@" is only trimmed.
+//
+// Names and nicknames are shown to every member, so this is applied wherever
+// one is read for display, whatever the stored value is. The SQL form of the
+// same rule is services.displayNameSQL.
+func WithoutAddress(value string) string {
+	local, _, _ := strings.Cut(value, "@")
+	return strings.TrimSpace(local)
+}
+
+// HasAddress reports whether a name or nickname a person typed would be cut by
+// WithoutAddress. Typed values are refused, not rewritten.
+func HasAddress(value string) bool {
+	return strings.Contains(value, "@")
+}
+
 // NameFromProfile cleans a name an identity provider supplied. Providers send
-// the email address as the name when they have no other, and a name is shown to
-// every member, so only the part before the "@" is kept.
+// the email address as the name when they have no other. The result can be
+// empty ("@handle"): callers then keep the name they have, or store none and
+// let the display name fall back to FallbackDisplayName.
 func NameFromProfile(name string) string {
-	name = strings.TrimSpace(name)
-	if local, _, isAddress := strings.Cut(name, "@"); isAddress {
-		return strings.TrimSpace(local)
-	}
-	return name
+	return WithoutAddress(name)
 }
 
 func (u *User) BeforeCreate(tx *gorm.DB) error {
@@ -236,11 +252,20 @@ func (u *User) HasSignedIn() bool {
 // people are called courtside, and because a member list of full legal names
 // reads like a database export. Deriving it here instead of storing it at
 // registration means it follows a name change and there is no backfill.
+//
+// It never returns an email address, whatever the row holds: both fields pass
+// through WithoutAddress. Ledger account names are written from this value.
 func (u *User) DisplayName() string {
-	if u.Nickname != "" {
-		return u.Nickname
+	if nickname := WithoutAddress(u.Nickname); nickname != "" {
+		return nickname
 	}
-	return FirstName(u.Name)
+	return FirstName(u.PublicName())
+}
+
+// PublicName is the full name as another member may see it: the stored name
+// with any email address cut out. Admin member management shows the stored one.
+func (u *User) PublicName() string {
+	return WithoutAddress(u.Name)
 }
 
 // FirstName takes the leading word of a full name, falling back to the whole
