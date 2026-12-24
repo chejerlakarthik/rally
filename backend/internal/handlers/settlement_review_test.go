@@ -123,7 +123,7 @@ func TestSettleRejectsAStaleFingerprintThenAcceptsAFreshOne(t *testing.T) {
 
 	stale := reviewedSettlement(t, h, admin, session.ID, input)
 	h.as(admin).post("/api/admin/transactions/shuttle-purchase", map[string]any{
-		"units": 12, "amount_cents": 9000,
+		"units": 12, "amount_cents": 9000, "request_id": uuid.NewString(),
 	}).expect(http.StatusCreated)
 	before := readMoneyState(t)
 
