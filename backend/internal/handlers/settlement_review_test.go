@@ -193,6 +193,7 @@ func TestReverseRoutesRejectUnreadableBodies(t *testing.T) {
 		"transaction reverse": fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
 	} {
 		for name, body := range map[string]string{
+			"empty body":    ``,
 			"broken JSON":   `{"reason":"wrong night"`,
 			"wrong type":    `{"reason":42}`,
 			"trailing JSON": valid + `{}`,

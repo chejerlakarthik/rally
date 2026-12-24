@@ -348,6 +348,11 @@ func TestHistoricalSettlementQueryKeepsOriginalAfterReversal(t *testing.T) {
 	body := map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}
 	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated).decode(&first)
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", nil).expect(http.StatusBadRequest)
+	// A readable body with no reason is refused by the reason rule, not the decoder.
+	if got := h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{}).
+		expect(http.StatusBadRequest).ledgerError(); got.Code != "reason_required" {
+		t.Errorf("code = %q, want reason_required", got.Code)
+	}
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{"reason": "wrong night"}).expect(http.StatusCreated)
 	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated)
 	var original services.SettlementView
