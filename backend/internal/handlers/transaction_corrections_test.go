@@ -233,7 +233,7 @@ func TestAmendRoutesRefuseOtherKinds(t *testing.T) {
 	h := newHarness(t)
 	admin, player := makeAdmin(t), makePlayer(t)
 	var txn models.Transaction
-	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&txn)
+	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"request_id": uuid.NewString(), "user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&txn)
 	id := txn.ID
 	body := h.as(admin).get(fmt.Sprintf("/api/admin/transactions/%s/amend", id)).expect(http.StatusUnprocessableEntity).ledgerError()
 	if body.Code != "not_correctable" {
