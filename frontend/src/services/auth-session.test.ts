@@ -38,17 +38,40 @@ describe('auth session', () => {
     expect(provider.mock.calls.filter(([options]) => options?.forceRenew)).toHaveLength(1);
   });
 
-  it('lets the message be dismissed, and shows it again on the next failed request', async () => {
-    setTokenProvider(async () => { throw { error: 'login_required' }; });
+  it('stays dismissed while requests keep failing, and can show again after a renewal succeeds', async () => {
+    let fail = true;
+    setTokenProvider(async () => { if (fail) throw { error: 'login_required' }; return 'token'; });
     const listener = vi.fn();
     const unsubscribe = subscribeSignInRequired(listener);
     await currentAccessToken().catch(() => undefined);
     dismissSignInRequired();
+    await currentAccessToken().catch(() => undefined);
+    await currentAccessToken().catch(() => undefined);
     expect(isSignInRequired()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    fail = false;
+    await currentAccessToken();
+    fail = true;
     await currentAccessToken().catch(() => undefined);
     expect(isSignInRequired()).toBe(true);
     unsubscribe();
-    expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it('can show again after the member signs in again', async () => {
+    setTokenProvider(async () => { throw { error: 'login_required' }; });
+    await currentAccessToken().catch(() => undefined);
+    dismissSignInRequired();
+    setTokenProvider(async () => { throw { error: 'login_required' }; });
+    await currentAccessToken().catch(() => undefined);
+    expect(isSignInRequired()).toBe(true);
+  });
+
+  it.each([undefined, ''])('treats a missing token (%s) from the SDK as sign-in required', async (missing) => {
+    setTokenProvider(async () => missing as unknown as string);
+    const error = await currentAccessToken().catch((reason: unknown) => reason);
+    expect(isSignInRequiredError(error)).toBe(true);
+    expect(isSignInRequired()).toBe(true);
   });
 
   it('clears the message when a token is obtained again', async () => {

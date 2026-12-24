@@ -42,6 +42,9 @@ let provider: TokenProvider | null = null;
 let lastToken: string | null = null;
 let renewal: Promise<string> | null = null;
 let signInRequired = false;
+// Set when the member dismisses the message. It then stays hidden while
+// requests keep failing, until a token is obtained or the provider changes.
+let dismissed = false;
 const listeners = new Set<() => void>();
 
 function setSignInRequired(value: boolean) {
@@ -60,6 +63,7 @@ export function isSignInRequired(): boolean {
 }
 
 export function dismissSignInRequired(): void {
+  dismissed = true;
   setSignInRequired(false);
 }
 
@@ -69,6 +73,7 @@ export function setTokenProvider(next: TokenProvider | null): void {
   provider = next;
   lastToken = null;
   renewal = null;
+  dismissed = false;
   setSignInRequired(false);
 }
 
@@ -85,7 +90,11 @@ async function fetchToken(source: TokenProvider, forceRenew: boolean): Promise<s
   }
   // A result for a member who signed out in the meantime must not be used.
   if (provider !== source) throw new SignInRequiredError();
+  // The SDK can resolve without a token (for example at the session ceiling).
+  // A protected request must never go out without one.
+  if (typeof token !== 'string' || token === '') throw new SignInRequiredError();
   lastToken = token;
+  dismissed = false;
   setSignInRequired(false);
   return token;
 }
@@ -96,7 +105,7 @@ async function reportSignInRequired(pending: Promise<string>, source: TokenProvi
   try {
     return await pending;
   } catch (error) {
-    if (isSignInRequiredError(error) && !quiet && provider === source) setSignInRequired(true);
+    if (isSignInRequiredError(error) && !quiet && !dismissed && provider === source) setSignInRequired(true);
     throw error;
   }
 }

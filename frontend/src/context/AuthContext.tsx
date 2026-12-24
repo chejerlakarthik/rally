@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, ReactNode } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import { api } from '../services/api';
 import { AuthContext, type AuthContextType } from './auth-context';
@@ -6,6 +6,17 @@ import type { User } from '../types';
 import { safeAuthReturn } from './auth-redirect';
 import { preparePushAccount } from '../services/push-device';
 import { isSignInRequiredCode, setTokenProvider, type TokenProvider } from '../services/auth-session';
+
+// Where sign-in returns to: an explicit `returnTo`, else the current page with
+// its query string when that is an allowed destination, else the path alone.
+// The allowlist in safeAuthReturn decides. It has no destination with a hash.
+function currentReturnPath(): string {
+  const { pathname, search } = window.location;
+  const explicit = new URLSearchParams(search).get('returnTo');
+  if (explicit) return safeAuthReturn(explicit);
+  const withQuery = safeAuthReturn(pathname + search);
+  return withQuery !== '/' ? withQuery : safeAuthReturn(pathname);
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const {
@@ -33,9 +44,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => setTokenProvider(null), []);
 
+  // A silent token renewal stores a new id_token, so the SDK returns a NEW
+  // `user` object for the SAME member. The sync must not run again for that:
+  // it would show the app-wide loading screen, unmount the routed page and
+  // discard a half-filled form (and its request_id). So the sync depends on
+  // who is signed in (`sub`), not on the object. Display fields are read
+  // from a ref at the time of the sync.
+  const auth0UserRef = useRef(auth0User);
+  auth0UserRef.current = auth0User;
+  const hasAuth0User = !!auth0User;
+  const auth0Sub = auth0User?.sub;
+
   const syncUser = useCallback(async () => {
+    const auth0User = auth0UserRef.current;
     setAuthError(null);
-    if (!auth0IsAuthenticated || !auth0User) {
+    if (!auth0IsAuthenticated || !hasAuth0User || !auth0User) {
       setTokenProvider(null);
       setUser(null);
       setIsLoading(false);
@@ -74,7 +97,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [auth0IsAuthenticated, auth0User, getAccessTokenSilently, tokenProvider]);
+    // `auth0Sub` is listed so that a different member causes a full sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth0IsAuthenticated, hasAuth0User, auth0Sub, getAccessTokenSilently, tokenProvider]);
 
   const refreshUser = async () => {
     if (!auth0IsAuthenticated) return;
@@ -95,7 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = () => {
     setAuthError(null);
     loginWithRedirect({
-      appState: { returnTo: safeAuthReturn(new URLSearchParams(window.location.search).get('returnTo') || window.location.pathname) },
+      appState: { returnTo: currentReturnPath() },
       authorizationParams: {
         connection: 'google-oauth2',
       },

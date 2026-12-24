@@ -73,9 +73,11 @@ class ApiService {
       },
     });
 
-    // Ask for a current token before every request. While signed out there is
-    // no provider and no header (public routes). When the provider cannot give
-    // a token, the request is rejected here and is never sent without one.
+    // Ask for a current token before every request. A null token means signed
+    // out: there is no provider, and the request goes out with no header
+    // (public routes). While signed in, a provider that fails or resolves
+    // without a token rejects the request here (SignInRequiredError), so a
+    // protected request is never sent without a token.
     this.client.interceptors.request.use(async (config) => {
       const token = await currentAccessToken({ quiet: config.quietAuth });
       if (token) config.headers.Authorization = `Bearer ${token}`;

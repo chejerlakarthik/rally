@@ -162,6 +162,14 @@ describe('interactive sign-in required', () => {
     expect(shown).toHaveBeenCalledTimes(1);
   });
 
+  it('sends nothing and asks for sign-in when the SDK resolves without a token', async () => {
+    session.setTokenProvider(async () => undefined as unknown as string);
+    const error = await api.createRSVP('s1', 'in').catch((reason: unknown) => reason);
+    expect(session.isSignInRequiredError(error)).toBe(true);
+    expect(sent).toHaveLength(0);
+    expect(session.isSignInRequired()).toBe(true);
+  });
+
   it('shows the message when the forced renewal after a 401 needs sign-in, and does not retry', async () => {
     session.setTokenProvider(async (options) => {
       if (options?.forceRenew) throw Object.assign(new Error('Missing Refresh Token'), { error: 'missing_refresh_token' });
