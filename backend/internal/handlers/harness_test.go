@@ -160,18 +160,28 @@ type response struct {
 func (h *harness) request(method, path string, body any) *response {
 	h.t.Helper()
 
-	var reader *bytes.Reader
+	var raw []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		var err error
+		raw, err = json.Marshal(body)
 		if err != nil {
 			h.t.Fatalf("failed to marshal request body: %v", err)
 		}
-		reader = bytes.NewReader(raw)
-	} else {
-		reader = bytes.NewReader(nil)
 	}
+	return h.send(method, path, raw)
+}
 
-	req, err := http.NewRequest(method, path, reader)
+// postRaw sends the bytes exactly as given, so a test can send a body that
+// json.Marshal could never produce: broken JSON, or content after the value.
+func (h *harness) postRaw(path, body string) *response {
+	h.t.Helper()
+	return h.send(http.MethodPost, path, []byte(body))
+}
+
+func (h *harness) send(method, path string, raw []byte) *response {
+	h.t.Helper()
+
+	req, err := http.NewRequest(method, path, bytes.NewReader(raw))
 	if err != nil {
 		h.t.Fatalf("failed to build request: %v", err)
 	}

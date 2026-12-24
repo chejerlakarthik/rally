@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -113,6 +114,7 @@ func TestSettleSessionChargesTheParticipants(t *testing.T) {
 	}
 	path := fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID)
 
+	body = reviewedSettlement(t, h, admin, session.ID, body)
 	h.as(admin).post(path, body).expect(http.StatusCreated)
 
 	var balance struct {
@@ -154,8 +156,10 @@ func TestSettleReportsAShuttleShortfallWithNumbers(t *testing.T) {
 	body := map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}
-	failure := h.as(admin).
-		post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), body).
+	// No preview exists to review: costing fails with this same shortfall. The
+	// fingerprint is well-formed so the request reaches costing.
+	body["expected_preview"] = strings.Repeat("0", 64)
+	failure := h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), body).
 		expect(http.StatusUnprocessableEntity).ledgerError()
 
 	if failure.Code != "shuttle_stock_short" {
@@ -178,10 +182,7 @@ func TestSettleRefusesACancelledSession(t *testing.T) {
 	database.DB.Model(&models.Session{}).Where("id = ?", session.ID).
 		Update("status", models.SessionStatusCancelled)
 
-	failure := h.as(admin).post(
-		fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID),
-		map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}},
-	).expect(http.StatusUnprocessableEntity).ledgerError()
+	failure := settleReviewed(t, h, admin, session.ID, map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).expect(http.StatusUnprocessableEntity).ledgerError()
 
 	if failure.Code != "not_settleable" {
 		t.Errorf("code = %q, want not_settleable", failure.Code)
@@ -196,7 +197,7 @@ func TestSessionHistoryIncludesUnsettledSessions(t *testing.T) {
 	player := makePlayer(t)
 	settled := pastSession(t, h, admin)
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", settled.ID), map[string]any{
+	settleReviewed(t, h, admin, settled.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 
@@ -250,7 +251,7 @@ func TestSessionSettlementIsReadableByAnyMember(t *testing.T) {
 	other := makePlayer(t)
 	session := pastSession(t, h, admin)
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 
@@ -308,7 +309,7 @@ func TestReverseSettlementAllowsResettling(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated).decode(&created)
 
@@ -323,7 +324,7 @@ func TestReverseSettlementAllowsResettling(t *testing.T) {
 		t.Errorf("balance after reversal = %d, want 0", balance.BalanceCents)
 	}
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 }
@@ -345,10 +346,10 @@ func TestHistoricalSettlementQueryKeepsOriginalAfterReversal(t *testing.T) {
 		Settlement models.Settlement `json:"settlement"`
 	}
 	body := map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}
-	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated).decode(&first)
+	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated).decode(&first)
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", nil).expect(http.StatusBadRequest)
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{"reason": "wrong night"}).expect(http.StatusCreated)
-	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated)
+	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated)
 	var original services.SettlementView
 	path := "/api/sessions/" + session.ID.String() + "/settlement?settlement_id=" + first.Settlement.ID.String()
 	h.as(player).get(path).expect(http.StatusOK).decode(&original)
@@ -369,7 +370,7 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 	var created struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
+	settleReviewed(t, h, admin, session.ID, input).
 		expect(http.StatusCreated).decode(&created)
 	var inverse models.Transaction
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
@@ -397,7 +398,7 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 	if body.Code != "not_correctable" {
 		t.Fatalf("unexpected inverse reversal code: %s", body.Code)
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
+	settleReviewed(t, h, admin, session.ID, input).
 		expect(http.StatusCreated)
 	// An old transaction must not undo the newly settled version.
 	body = h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID), map[string]any{"reason": "again", "request_id": uuid.NewString()}).
@@ -418,8 +419,7 @@ func TestReversalRoutesRequireApprovedAdmin(t *testing.T) {
 	var created struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID),
-		map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).
+	settleReviewed(t, h, admin, session.ID, map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).
 		expect(http.StatusCreated).decode(&created)
 	paths := []string{
 		fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
