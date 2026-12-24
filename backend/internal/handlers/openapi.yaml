@@ -1,7 +1,9 @@
 openapi: 3.0.3
 info:
-  title: RallyUp API
-  description: RallyUp Badminton Club management API — member registration, session scheduling, RSVP tracking, and notifications.
+  title: Rally API
+  description: >-
+    Rally badminton club management API. Health checks, the documentation UI,
+    browser telemetry, and private worker endpoints are operational surfaces.
   version: 1.0.0
 
 servers:
@@ -11,6 +13,8 @@ servers:
 tags:
   - name: Public
     description: No authentication required
+  - name: Authentication
+    description: Auth0 sign-in and registration
   - name: Users
     description: User profile and member listing
   - name: Sessions
@@ -53,6 +57,46 @@ paths:
                 $ref: "#/components/schemas/Club"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /auth/callback:
+    post:
+      tags: [Authentication]
+      summary: Sync a member after Auth0 sign-in
+      operationId: authCallback
+      description: >-
+        Requires a valid Auth0 access token. First-time callers can register or
+        claim an invitation before they have a linked member account. Display
+        fields are optional. Auth0 supplies the account identity.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                profile_picture: { type: string }
+      responses:
+        "200":
+          description: Synced member and whether a new registration was created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, is_new]
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  is_new: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The email is already linked or an invitation requires a verified email
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Member registration or sync failed
+        "502":
+          description: Auth0 profile verification temporarily unavailable
 
   /users/me:
     get:
@@ -126,59 +170,270 @@ paths:
           $ref: "#/components/responses/Unauthorized"
     put:
       tags: [Notifications]
-      summary: Update notification preferences
+      summary: Obsolete notification preference mutation
       operationId: updateNotificationPreferences
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdatePreferencesRequest"
+      description: Refresh the client to use device-only setup. This route never mutates preferences or registrations.
+      deprecated: true
       responses:
-        "200":
-          description: Updated preferences
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/UserNotificationPreferences"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: update_required; refresh Rally to manage this device
         "401":
           $ref: "#/components/responses/Unauthorized"
 
   /users/me/push-tokens:
     post:
       tags: [Notifications]
-      summary: Register FCM push token
+      summary: Obsolete push-token registration
       operationId: registerPushToken
+      description: Returns update_required without inserting, rotating or transferring tokens. Use explicit device enrollment.
+      deprecated: true
+      responses:
+        "409":
+          description: update_required; refresh Rally to manage this device
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Notifications]
+      summary: Obsolete push-token deletion
+      operationId: unregisterPushToken
+      description: Returns update_required without removing tokens. Use scoped device revocation.
+      deprecated: true
+      responses:
+        "409":
+          description: update_required; refresh Rally to manage this device
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /users/me/push-devices:
+    get:
+      tags: [Notifications]
+      summary: List own push registrations
+      operationId: getPushDevices
+      description: Requires approved membership. Metadata includes active, revoked and invalidated records; never token or revoke secret.
+      responses:
+        "200":
+          description: Safe enrollment metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PushEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Enrollment generation, proof or token ownership conflict
+        "500":
+          description: Setup temporarily unavailable
+
+  /users/me/push-devices/enroll:
+    post:
+      tags: [Notifications]
+      summary: Explicitly enable a browser installation
+      operationId: enrollPushDevice
+      description: Requires approved membership. Missing or foreign owned IDs return 404; stale generation or lifecycle conflicts return 409. Existing token ownership is never reassigned.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RegisterTokenRequest"
+              $ref: "#/components/schemas/PushEnrollmentInput"
       responses:
         "200":
-          $ref: "#/components/responses/Message"
+          description: Safe enrollment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushEnrollment"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-    delete:
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Enrollment generation, proof or token ownership conflict
+        "500":
+          description: Setup temporarily unavailable
+
+  /users/me/push-devices/adopt:
+    post:
       tags: [Notifications]
-      summary: Unregister FCM push token
-      description: If token is omitted, all tokens for the user are removed.
-      operationId: unregisterPushToken
+      summary: Attach metadata to an existing same-owner legacy token
+      operationId: adoptPushDevice
+      description: Requires approved membership. Missing or foreign owned IDs return 404; stale generation or lifecycle conflicts return 409. Existing token ownership is never reassigned.
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UnregisterTokenRequest"
+              $ref: "#/components/schemas/PushEnrollmentInput"
       responses:
         "200":
-          $ref: "#/components/responses/Message"
+          description: Safe enrollment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Enrollment generation, proof or token ownership conflict
+        "500":
+          description: Setup temporarily unavailable
+
+  /users/me/push-devices/{id}/registration:
+    put:
+      tags: [Notifications]
+      summary: Refresh a non-revoked owned enrollment
+      operationId: refreshPushDevice
+      description: Requires approved membership. Missing or foreign owned IDs return 404; stale generation or lifecycle conflicts return 409. Existing token ownership is never reassigned.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRefreshInput"
+      responses:
+        "200":
+          description: Safe enrollment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Enrollment generation, proof or token ownership conflict
+        "500":
+          description: Setup temporarily unavailable
+
+  /users/me/push-devices/{id}:
+    delete:
+      tags: [Notifications]
+      summary: Disable one owned installation
+      operationId: revokePushDevice
+      description: Requires approved membership. Missing or foreign owned IDs return 404; stale generation or lifecycle conflicts return 409. Existing token ownership is never reassigned.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRevokeInput"
+      responses:
+        "204":
+          description: Revoked, or already revoked idempotent retry
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Enrollment generation, proof or token ownership conflict
+        "500":
+          description: Setup temporarily unavailable
+
+  /push-devices/revoke-proof:
+    post:
+      tags: [Notifications]
+      summary: Revoke former browser enrollment using device proof
+      operationId: revokePushDeviceProof
+      description: Authenticated revoke-only exception. Approval is not required; valid 256-bit device proof and generation can retire the former browser enrollment after account switching. Returns no registration or owner details.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushProofRevokeInput"
+      responses:
+        "204":
+          description: Revoked, or already revoked idempotent retry
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Valid proof but stale generation. Only after proof verification, details.current_generation permits bounded retry inside a persisted cleanup intent.
+        "500":
+          description: Setup temporarily unavailable
+
+  /push-devices/legacy-revoke:
+    post:
+      tags: [Notifications]
+      summary: Revoke a foreign unadopted legacy browser address
+      operationId: revokeForeignLegacyToken
+      description: Authentication required, including pending or removed new accounts. FCM address possession permits revoke-only cleanup for installation_id NULL. Same-owner active legacy rows and adopted v2 installations remain unchanged. Any matched adopted token requires browser cleanup because its local installation proof was lost, including for the same owner. Returns no identity or address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+                  writeOnly: true
+      responses:
+        "200":
+          description: Whether Firebase address cleanup must finish before sign-in completes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleanup_required]
+                properties:
+                  cleanup_required:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          description: Cleanup temporarily unavailable
 
   /users/me/notifications/history:
     get:
@@ -329,7 +584,7 @@ paths:
     post:
       tags: [RSVP]
       summary: Create RSVP for a session
-      description: Requires approved membership. Subject to the stored session RSVP deadline.
+      description: Requires approved membership and an open session. IN requests are accepted after the stored RSVP deadline until the resolved session start, subject to capacity and waitlisting. After the deadline, confirmed IN responses cannot change to OUT or Maybe. Unconfirmed players may still choose OUT or Maybe, including waitlist withdrawal. Late attendance requests are flagged.
       operationId: createRSVP
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -353,7 +608,7 @@ paths:
     put:
       tags: [RSVP]
       summary: Update RSVP for a session
-      description: Requires approved membership. After deadline, IN cannot be changed to OUT.
+      description: Requires approved membership. Uses the same rules as POST. After the stored deadline, confirmed IN responses cannot change to OUT or Maybe. Unconfirmed players may still change their response; IN requests close at session start.
       operationId: updateRSVP
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -377,7 +632,7 @@ paths:
     delete:
       tags: [RSVP]
       summary: Remove RSVP from a session
-      description: Requires approved membership.
+      description: Requires approved membership. Confirmed IN responses cannot be removed after the stored deadline. Waitlisted and other unconfirmed responses may be removed. Cancelled session RSVPs are retained.
       operationId: deleteRSVP
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -643,17 +898,23 @@ paths:
       summary: Remind a low-balance member to top up
       description: >
         Approved admins only. Creates a balance alert in the member's Rally
-        notification history and attempts push delivery to their registered
-        devices. The response distinguishes accepted push delivery from an
-        in-app-only reminder. Only approved members below the configured
-        low-balance threshold are eligible, and a member may be nudged at most
+        notification history and durably queues push delivery to their registered
+        devices. The response distinguishes queued delivery from suppressed
+        delivery; queued is not provider acceptance or device arrival. Only
+        approved members below the fixed $20 (2000 cents) threshold are eligible, and a member may be nudged at most
         once every 24 hours.
       operationId: sendBalanceNudge
       parameters:
         - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BalanceNudgeRequest"
       responses:
         "201":
-          description: Nudge recorded and push delivery attempted
+          description: Nudge recorded with queued or suppressed delivery state
           content:
             application/json:
               schema:
@@ -667,12 +928,40 @@ paths:
         "404":
           description: No member with that id
         "409":
-          description: The target is the caller, is not approved, or no longer has a low balance
+          description: Request identity conflicts, target is the caller, is not approved, or no longer has a low balance
         "429":
           description: This member was nudged during the preceding 24 hours
         "503":
           description: Notifications are paused or disabled
 
+  /admin/notifications/{id}/delivery:
+    get:
+      tags: [Notifications]
+      summary: Read aggregate push delivery outcome
+      description: Approved admins only. Counts expose no device identifiers, addresses, proofs or provider errors. Provider acceptance does not confirm device receipt.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Persisted aggregate outcome and counts by device-attempt state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notification_id, state, devices]
+                properties:
+                  notification_id: { type: string, format: uuid }
+                  state: { type: string, enum: [pending, claimed, completed, partial, failed, uncertain, suppressed, expired] }
+                  devices:
+                    type: object
+                    additionalProperties: { type: integer, minimum: 0 }
+        '400': { description: Invalid notification ID }
+        '401': { description: Authentication required }
+        '403': { description: Approved admin required }
+        '404': { description: No delivery intent exists }
   /admin/notifications/test-push:
     post:
       tags: ["Admin: Members"]
@@ -855,6 +1144,70 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /admin/sessions/{id}/rsvp-reminder:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [Notifications]
+      summary: Preview who would receive an RSVP reminder
+      operationId: previewRSVPReminder
+      description: >-
+        Requires an approved admin. Counts approved members without a stored RSVP
+        while the session is open and both its start and deadline are in the future.
+        The preview creates no reminders.
+      responses:
+        "200":
+          description: Audience count and any active manual reminder cooldown
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RSVPReminderPreview" }
+        "400": { description: Invalid session ID }
+        "401": { description: Authentication required }
+        "403": { description: Approved admin required }
+        "404": { description: Session not found }
+        "409": { description: Session is ineligible for reminders }
+        "500": { description: Could not preview the reminder }
+    post:
+      tags: [Notifications]
+      summary: Queue an RSVP reminder batch
+      operationId: sendRSVPReminder
+      description: >-
+        Requires an approved admin. Rechecks the audience under the session lock.
+        Replays the stored result for the same actor, session and request ID.
+        A nonempty audience starts a one-hour session cooldown. Counts reflect
+        publication-time eligibility and suppression.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Saved batch and counts, or the result of an empty audience
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RSVPReminderBatch" }
+        "400": { description: Invalid session or request ID }
+        "401": { description: Authentication required }
+        "403": { description: Approved admin required }
+        "404": { description: Session not found }
+        "409": { description: Session is ineligible or the request ID belongs to another actor or session }
+        "429":
+          description: Manual reminder cooldown is active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, next_allowed_at]
+                properties:
+                  message: { type: string }
+                  next_allowed_at: { type: string, format: date-time }
+        "500": { description: Could not confirm the batch. Retry with the same request ID. }
+
   /admin/sessions/{id}/rsvp/{userId}:
     post:
       tags: ["Admin: Sessions"]
@@ -1002,7 +1355,8 @@ paths:
   /admin/announcements:
     post:
       tags: ["Admin: Announcements"]
-      summary: Send announcement to all approved members
+      summary: Publish one announcement to the approved audience
+      description: Approved admins only. Saves publication, recipient history and durable delivery intent atomically. Same actor/request UUID and normalized title/body return the original publication and counts; changed content with that ID returns 409. Counts snapshot publication-time queue/suppression, not device delivery. Stops preserve history and suppress push.
       operationId: sendAnnouncement
       requestBody:
         required: true
@@ -1012,7 +1366,7 @@ paths:
               $ref: "#/components/schemas/SendAnnouncementRequest"
       responses:
         "201":
-          description: Announcement created and sent
+          description: Announcement saved with original publication-time delivery counts
           content:
             application/json:
               schema:
@@ -1023,6 +1377,11 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+        "409":
+          description: Request ID was reused with different normalized title or message
+        "500":
+          description: Publication could not be confirmed; retry unchanged content with the same request ID
 
   # --- Ledger -------------------------------------------------------------
 
@@ -1184,7 +1543,7 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1211,17 +1570,16 @@ paths:
   /accounts/activity:
     get:
       tags: [Ledger]
-      summary: Ledger activities with complete game splits
+      summary: Ledger activities and correction history
       description: >
-        One expandable activity per game. Imported regular and extra-hour rows on
-        the same play date form one game. Native settlement transactions stay
-        distinct. Mine selects games the caller participated in while retaining
-        every account share. Grouping happens before paging. Non-game account
-        entries keep their full running balances. The total counts activities.
+        Related native top-up, settlement and shared expense transactions form
+        one activity per chain. Imported regular and extra-hour rows on the same
+        play date form one game. Grouping precedes member and type filters and paging.
+        A reversal follows its original transaction type. Balances use full history.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1478,34 +1836,162 @@ paths:
   /admin/transactions/{id}/reverse:
     post:
       tags: [Ledger]
-      summary: Reverse a transaction
+      summary: Reverse a settlement, shared expense or native top-up
       description: >
-        Posts the exact negation of the original. This is the only way to undo
-        anything — there is deliberately no edit or delete endpoint, and both the
-        original and its reversal stay visible. Approved admins only. Session charges
-        use the same atomic reversal as the settlement endpoint: ledger effects and
-        settlement status commit together. Reversal transactions cannot be reversed.
+        Posts the exact negation of the current version, dated at the original's
+        occurred_at, with the reason stored as correction_reason. Session
+        settlements, shared expenses and native top-ups are supported. A top-up
+        requires a fresh preview obtained with topup_reversal set to true. A session settlement goes through the
+        settlement reversal path and leaves the session awaiting settlement. Runs as a
+        reviewed money operation (action reverse_transaction): a retry with the same
+        request_id and contents returns the first reversal. Plain reversal keeps its
+        member notices, with the reason added. Approved admins only (spec 018).
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              required: [reason, request_id]
               properties:
-                description:
-                  type: string
+                reason: { type: string, minLength: 1, maxLength: 1000, description: Trimmed; no control characters except newlines. }
+                request_id: { type: string, format: uuid }
+                expected_fingerprint: { type: string, description: Required for a reviewed native top-up reversal. }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
-        "422":
-          description: Reversing a reversal is forbidden (reversal_not_allowed).
+        "400":
+          description: reason_required or invalid_input.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/LedgerConflict"
+          description: not_current (already amended or reversed), stale_preview or request_conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable (kind has no handler, or a reversal).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/transactions/{id}/amend:
+    get:
+      tags: [Ledger]
+      summary: Amend form seed
+      description: >
+        The version's recorded inputs, never current club defaults. A settlement
+        recorded without a shuttle count opens with its recorded unit total. A shared
+        expense opens with the inputs its money operation stored, or with the ledger
+        amounts as an exact split (from_ledger) when there are none. actionable is
+        false when the version is no longer current, or its session is cancelled or
+        imported.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Form seed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendSeed" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: not_correctable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Ledger]
+      summary: Amend a session settlement or shared expense
+      description: >
+        In one database transaction: reverse the current version (dated at its
+        occurred_at) and post the replacement (corrects_transaction_id = the version,
+        the original's occurred_at unless a shared expense's date changed), both with
+        correction_reason. Runs as a reviewed money operation (action
+        amend_transaction, reversal step 0, replacement step 1). expected_fingerprint
+        must match a preview of the same inputs and current state, or the request is
+        refused with stale_preview. One transaction_amended notice goes to each member
+        whose amount changed; no reversal or new charge notice is sent.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AmendRequest" }
+      responses:
+        "201":
+          description: The reversal and the replacement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendResult" }
+        "400":
+          description: reason_required or invalid_input.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: not_current, stale_preview or request_conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/transactions/{id}/amend/preview:
+    post:
+      tags: [Ledger]
+      summary: Preview an amend
+      description: >
+        Runs the whole amend and rolls it back, so the figures are computed by the
+        code that will post them. Writes nothing. reason, request_id and
+        expected_fingerprint are ignored here.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AmendRequest" }
+      responses:
+        "200":
+          description: Preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendPreview" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: not_current.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "403":
           $ref: "#/components/responses/Forbidden"
 
@@ -1695,6 +2181,93 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /admin/expenses/preview:
+    post:
+      tags: [Settlement]
+      summary: Preview a shared expense such as a meal or coffee
+      description: Admin only. A shared expense is a bill that is not a session. The payer is a member or, when payer_user_id is null, the club bank. Returns each share and a fingerprint, without writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SharedExpenseInput" }
+      responses:
+        "200":
+          description: Each member's share and net ledger movement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SharedExpensePreview" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/LedgerUnprocessable" }
+
+  /admin/expenses:
+    post:
+      tags: [Settlement]
+      summary: Confirm the reviewed shared expense
+      description: >
+        Admin only. Send the canonical input from the preview, its fingerprint as
+        expected_preview, and a request_id chosen by the client. The server
+        recalculates the shares inside the posting transaction and rejects a changed
+        expense with 409 preview_stale. Posts one shared_expense transaction; a
+        paying member who is also a participant gets a single net entry. Repeating
+        a request_id with the same contents returns the original transaction and
+        posts nothing; reusing it for different contents returns 409
+        request_conflict. Correct a mistake by reversing the transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SharedExpenseInput"
+                - type: object
+                  required: [request_id, expected_preview]
+      responses:
+        "201":
+          description: Recorded transaction
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transaction" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/LedgerConflict" }
+        "422": { $ref: "#/components/responses/LedgerUnprocessable" }
+
+  /admin/sessions/{id}/expense/cancel:
+    post:
+      tags: [Settlement]
+      summary: Mark a finished, unplayed session as cancelled
+      description: >-
+        Approved admins only. Retrospectively cancels a finished native session
+        with no settlement history (including reversals) or game results (including
+        voided results). Retains RSVPs. Creates no settlement, ledger entries,
+        announcement or notifications. Already cancelled sessions are idempotent;
+        retries retain the original reason. Locks the session against concurrent
+        settlement and game creation. Upcoming cancellation uses the normal session
+        cancellation endpoint instead.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancelSessionRequest" }
+      responses:
+        "200":
+          description: Cancelled session; no settlement required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/LedgerConflict" }
+        "422": { $ref: "#/components/responses/LedgerUnprocessable" }
+
   /admin/sessions/{id}/expense/preview:
     post:
       tags: [Settlement]
@@ -1801,6 +2374,13 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/SessionId"
+        - name: settlement_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Original settlement version linked from a charge or correction notification; omit to inspect the current version.
       responses:
         "200":
           description: Settlement breakdown
@@ -1809,7 +2389,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SettlementView"
         "404":
-          description: Not settled yet
+          description: No matching settlement for this session or requested historical settlement identity
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -1882,6 +2462,8 @@ paths:
         visible. Approved admins only. Ledger undo and settlement reversal metadata
         commit atomically under the session lock; competing reversals cannot both
         succeed. A failed write leaves the original settlement and money unchanged.
+        A reason is required (reason_required); older clients may send it as
+        description. The reversal is dated at the settlement's occurred_at.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1891,8 +2473,8 @@ paths:
             schema:
               type: object
               properties:
-                description:
-                  type: string
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+                description: { type: string, description: Accepted as the reason when reason is absent. }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
@@ -2596,6 +3178,12 @@ components:
     Club:
       type: object
       properties:
+        rsvp_deadline_hours:
+          type: integer
+          minimum: 0
+          maximum: 8760
+          default: 50
+          description: Hours before the session start when RSVPs close. Changing this value replaces all future session deadlines, including custom deadlines.
         id:
           type: string
           format: uuid
@@ -2866,10 +3454,29 @@ components:
           type: string
           format: date-time
 
+    BalanceNudgeRequest:
+      type: object
+      required: [request_id]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          description: Stable retry identity generated by the admin client.
+
     BalanceNudgeResult:
       type: object
-      required: [notification_id, balance_cents, push_sent, next_allowed_at]
+      required: [request_id, notification_id, balance_cents, push_sent, delivery_state, next_allowed_at]
       properties:
+        request_id:
+          type: string
+          format: uuid
+        delivery_state:
+          type: string
+          enum: [pending, claimed, sending, accepted, transient_failure, failed, uncertain, suppressed, expired, completed, partial]
+          description: Current durable delivery state; it does not claim device arrival.
+        suppression_reason:
+          type: string
+          description: Safe reason code when delivery was suppressed.
         notification_id:
           type: string
           format: uuid
@@ -2895,6 +3502,91 @@ components:
           type: integer
           minimum: 1
 
+    PushEnrollment:
+      type: object
+      required: [id, installation_id, generation, device_name, state]
+      properties:
+        id:
+          type: string
+          format: uuid
+        installation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Null for preserved legacy registrations whose browsers have not adopted metadata
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+        device_name:
+          type: string
+        state:
+          type: string
+          enum: [active, revoked, invalidated]
+    PushEnrollmentInput:
+      type: object
+      required: [installation_id, token, revocation_secret]
+      properties:
+        installation_id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        revocation_secret:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          writeOnly: true
+        generation:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+        device_name:
+          type: string
+          maxLength: 200
+    PushRefreshInput:
+      type: object
+      required: [installation_id, token, generation]
+      properties:
+        installation_id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+    PushRevokeInput:
+      type: object
+      required: [generation]
+      properties:
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+    PushProofRevokeInput:
+      type: object
+      required: [installation_id, revocation_secret]
+      properties:
+        installation_id:
+          type: string
+          format: uuid
+        revocation_secret:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          writeOnly: true
+        generation:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+          description: Zero permits recovery after a lost enrollment or adoption response; current counter is disclosed only after proof verification
+
     Notification:
       type: object
       properties:
@@ -2906,7 +3598,7 @@ components:
           format: uuid
         notification_type:
           type: string
-          enum: [session_reminder, rsvp_deadline, waitlist_update, admin_announcement, balance_low, balance_negative]
+          enum: [rsvp_reminder, session_reminder, rsvp_deadline, waitlist_update, admin_announcement, balance_low, balance_negative, session_charge, session_charge_reversed, shared_expense, transaction_amended]
         title:
           type: string
         body:
@@ -2940,7 +3632,29 @@ components:
 
     Announcement:
       type: object
+      required: [id, title, body, created_by, audience_count, queued_count, suppressed_count, delivery_status]
       properties:
+        request_id:
+          type: string
+          format: uuid
+          description: Stable caller request identity for an ad hoc publication
+        audience_count:
+          type: integer
+          minimum: 0
+          description: Approved audience snapshot captured once when published
+        queued_count:
+          type: integer
+          minimum: 0
+          description: Original recipients with pending delivery intent at publication
+        suppressed_count:
+          type: integer
+          minimum: 0
+          description: Original recipients whose delivery was terminally suppressed at publication
+        delivery_status:
+          type: string
+          enum: [queued, suppressed, partially_queued]
+          description: Original publication outcome; no claim of provider acceptance or device arrival
+
         id:
           type: string
           format: uuid
@@ -2954,6 +3668,7 @@ components:
         sent_at:
           type: string
           format: date-time
+          description: Retained legacy field name for publication time; does not establish delivery
         created_at:
           type: string
           format: date-time
@@ -3114,6 +3829,12 @@ components:
     UpdateClubRequest:
       type: object
       properties:
+        rsvp_deadline_hours:
+          type: integer
+          minimum: 0
+          maximum: 8760
+          default: 50
+          description: Hours before the session start when RSVPs close. Changing this value replaces all future session deadlines, including custom deadlines.
         notifications_paused:
           type: boolean
           description: Pauses all notification delivery. Does not queue messages for later sending.
@@ -3138,46 +3859,43 @@ components:
           type: string
           enum: [12h, 24h]
 
-    UpdatePreferencesRequest:
+    RSVPReminderPreview:
       type: object
+      required: [audience_count, next_allowed_at]
       properties:
-        push_enabled:
-          type: boolean
-        push_session_reminders:
-          type: boolean
-        push_rsvp_deadlines:
-          type: boolean
-        push_waitlist_updates:
-          type: boolean
-        push_admin_announcements:
-          type: boolean
-        push_balance_alerts:
-          type: boolean
+        audience_count: { type: integer, minimum: 0 }
+        next_allowed_at: { type: string, format: date-time, nullable: true }
 
-    RegisterTokenRequest:
-      type: object
-      required: [token]
-      properties:
-        token:
-          type: string
-        device_name:
-          type: string
-
-    UnregisterTokenRequest:
-      type: object
-      properties:
-        token:
-          type: string
-          description: If omitted, all tokens for the user are removed.
+    RSVPReminderBatch:
+      allOf:
+        - $ref: "#/components/schemas/RSVPReminderPreview"
+        - type: object
+          required: [id, request_id, session_id, queued_count, suppressed_count, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            request_id: { type: string, format: uuid }
+            session_id: { type: string, format: uuid }
+            queued_count: { type: integer, minimum: 0 }
+            suppressed_count: { type: integer, minimum: 0 }
+            created_at: { type: string, format: date-time }
 
     SendAnnouncementRequest:
       type: object
-      required: [title, body]
+      required: [request_id, title, body]
       properties:
+        request_id:
+          type: string
+          format: uuid
+          description: Retain across unchanged-content retries, including uncertain HTTP outcomes
+
         title:
           type: string
+          minLength: 1
+          maxLength: 200
         body:
           type: string
+          minLength: 1
+          maxLength: 5000
 
     # --- Ledger -------------------------------------------------------------
     #
@@ -3200,6 +3918,14 @@ components:
             - opening_balances_already_recorded
             - not_settleable
             - invariant_violated
+            - reason_required
+            - not_current
+            - not_correctable
+            - no_change
+            - stale_preview
+            - removed_member_changed
+            - fixed_field_changed
+            - request_conflict
         message:
           type: string
         details:
@@ -3233,6 +3959,7 @@ components:
             - import_assets
             - balance_correction
             - opening_balance
+            - shared_expense
             - reversal
         session_id: { type: string, format: uuid }
         reverses_transaction_id: { type: string, format: uuid }
@@ -3249,16 +3976,26 @@ components:
     LedgerActivityView:
       type: object
       required: [id, occurred_at]
+      description: >
+        One member movement, one game, or one shared expense. A native top-up,
+        settlement, or shared expense chain normally appears at its current version,
+        with earlier versions and inverses retained in history.
       oneOf:
         - required: [entry]
         - required: [game]
+        - required: [expense]
       properties:
         id: { type: string, format: uuid }
         occurred_at: { type: string, format: date-time, description: Last accounting posting for this activity }
         entry:
           $ref: "#/components/schemas/LedgerEntryView"
+        topup_history:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
         game:
           $ref: "#/components/schemas/LedgerGameView"
+        expense:
+          $ref: "#/components/schemas/LedgerExpenseView"
 
     LedgerGameView:
       type: object
@@ -3271,6 +4008,14 @@ components:
         total_charged_cents: { type: integer, format: int64, description: Sum of gross member shares, including the payer's own share }
         reversed: { type: boolean }
         source_count: { type: integer }
+        transaction_id: { type: string, format: uuid, description: Native settlements. The current version's transaction, which the amend and reverse routes take. }
+        settlement_id: { type: string, format: uuid, description: Native settlements. The current version's settlement. }
+        amended: { type: boolean }
+        reason: { type: string, description: Reason of the latest amend or reversal. }
+        history:
+          type: array
+          description: Newest first.
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
         shares:
           type: array
           items:
@@ -3284,20 +4029,194 @@ components:
               paid_cents: { type: integer, format: int64, description: Paid on behalf of the group }
               amount_cents: { type: integer, format: int64, description: Net account movement for the game }
               balance_after_cents: { type: integer, format: int64, description: Account balance at the game's last posting }
+              former: { type: boolean, description: "Only on an earlier version of the chain: an amend removed this member, so the share is $0." }
               guest_names:
                 type: array
                 items: { type: string }
+
+    LedgerExpenseView:
+      type: object
+      description: >
+        One shared expense chain. Shares are rebuilt from the stored inputs and
+        checked against the ledger; when that is not possible shares_available is
+        false and each share carries only amount_cents.
+      properties:
+        transaction_id: { type: string, format: uuid, description: The current version, which the amend and reverse routes take. }
+        description: { type: string }
+        category: { type: string, enum: [food, coffee, other] }
+        occurred_on: { type: string, format: date }
+        total_cents: { type: integer, format: int64 }
+        payer:
+          type: object
+          properties:
+            user_id: { type: string, format: uuid }
+            name: { type: string }
+            bank: { type: boolean }
+        split_method: { type: string, enum: [equal, exact, shares, ""] }
+        reversed: { type: boolean }
+        amended: { type: boolean }
+        reason: { type: string }
+        shares_available: { type: boolean }
+        shares:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              user_id: { type: string, format: uuid }
+              member_name: { type: string }
+              inactive: { type: boolean }
+              share_cents: { type: integer, format: int64, description: What the member owes. Zero for a payer who is not splitting and for a member only on an earlier version. }
+              paid_cents: { type: integer, format: int64, description: The payer's outlay. }
+              amount_cents: { type: integer, format: int64, description: Balance change, paid less share. }
+              balance_after_cents: { type: integer, format: int64 }
+        history:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
+
+    LedgerHistoryItem:
+      type: object
+      properties:
+        action: { type: string, enum: [amended, reversed] }
+        recorded_at: { type: string, format: date-time }
+        actor_name: { type: string }
+        reason: { type: string }
+        old_total_cents: { type: integer, format: int64 }
+        new_total_cents: { type: integer, format: int64, description: Absent for a reversal. }
+        topup_before: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_after: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_reversal_id: { type: string, format: uuid }
+        changes:
+          type: array
+          description: Only members whose amount changed.
+          items: { $ref: "#/components/schemas/AmendChange" }
+
+    TopupHistoryVersion:
+      type: object
+      required: [transaction_id, occurred_at, description]
+      properties:
+        transaction_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        description: { type: string }
+
+    AmendChange:
+      type: object
+      description: >
+        One member's amount on the old and new version: their charge (guests
+        included) for a settlement, their share for a shared expense, or their credit
+        for a top-up. The paid fields
+        carry a shared expense payer's outlay. A missing member counts as zero.
+      properties:
+        user_id: { type: string, format: uuid }
+        member_name: { type: string }
+        old_cents: { type: integer, format: int64 }
+        new_cents: { type: integer, format: int64 }
+        old_paid_cents: { type: integer, format: int64 }
+        new_paid_cents: { type: integer, format: int64 }
+
+    AmendAssets:
+      type: object
+      properties:
+        bank_cents: { type: integer, format: int64 }
+        court_credit_cents: { type: integer, format: int64 }
+        shuttle_units: { type: integer }
+        shuttle_value_cents: { type: integer, format: int64 }
+
+    TopupFields:
+      type: object
+      required: [user_id, amount_cents, occurred_on]
+      properties:
+        user_id: { type: string, format: uuid }
+        amount_cents: { type: integer, format: int64, minimum: 1 }
+        occurred_on: { type: string, format: date, description: Sydney date }
+        description: { type: string, maxLength: 1000 }
+
+    AmendSeed:
+      type: object
+      properties:
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
+        transaction_id: { type: string, format: uuid }
+        actionable: { type: boolean }
+        settlement:
+          type: object
+          properties:
+            session_id: { type: string, format: uuid }
+            session_title: { type: string }
+            settlement_id: { type: string, format: uuid }
+            input: { $ref: "#/components/schemas/SettlementRequest" }
+        topup:
+          type: object
+          properties:
+            input: { $ref: "#/components/schemas/TopupFields" }
+            member_name: { type: string }
+        expense:
+          type: object
+          properties:
+            input: { $ref: "#/components/schemas/SharedExpenseInput" }
+            from_ledger: { type: boolean }
+
+    AmendRequest:
+      type: object
+      description: >
+        Send settlement for a session settlement, expense for a shared expense, or topup for a native top-up.
+        Omitted settlement rates and lines fall back to the version being amended.
+      properties:
+        topup: { $ref: "#/components/schemas/TopupFields" }
+        topup_reversal: { type: boolean, description: Preview the exact inverse instead of supplying replacement inputs. }
+        settlement: { $ref: "#/components/schemas/SettlementRequest" }
+        expense: { $ref: "#/components/schemas/SharedExpenseInput" }
+        reason: { type: string, minLength: 1, maxLength: 1000, description: Required to confirm. }
+        request_id: { type: string, format: uuid, description: Required to confirm. }
+        expected_fingerprint: { type: string, description: The preview's fingerprint. Required to confirm. }
+
+    AmendPreview:
+      type: object
+      properties:
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
+        transaction_id: { type: string, format: uuid }
+        fingerprint: { type: string }
+        title: { type: string }
+        old_total_cents: { type: integer, format: int64 }
+        new_total_cents: { type: integer, format: int64 }
+        changes:
+          type: array
+          description: Every member on either version, named and sorted by name.
+          items: { $ref: "#/components/schemas/AmendChange" }
+        assets:
+          type: object
+          properties:
+            before: { $ref: "#/components/schemas/AmendAssets" }
+            after: { $ref: "#/components/schemas/AmendAssets" }
+        topup_balances:
+          type: array
+          items:
+            type: object
+            required: [user_id, member_name, before_cents, after_cents]
+            properties:
+              user_id: { type: string, format: uuid }
+              member_name: { type: string }
+              before_cents: { type: integer, format: int64 }
+              after_cents: { type: integer, format: int64 }
+        settlement_preview: { $ref: "#/components/schemas/SettlementPreview" }
+        expense_preview: { $ref: "#/components/schemas/SharedExpensePreview" }
+
+    AmendResult:
+      type: object
+      properties:
+        replacement: { $ref: "#/components/schemas/Transaction" }
+        reversal: { $ref: "#/components/schemas/Transaction" }
 
     LedgerEntryView:
       type: object
       properties:
         id: { type: string, format: uuid }
+        transaction_id: { type: string, format: uuid, description: The transaction this entry belongs to. Every member's row of one shared expense carries the same value. An admin passes it to the reverse route. }
         occurred_at: { type: string, format: date-time }
         kind: { type: string }
         description: { type: string, description: Original transaction title }
         category:
           type: string
-          enum: [topup, session, food, entertainment, shuttles, court_credit, transfer, withdrawal, reversal, opening_balance, other]
+          enum: [topup, session, food, coffee, entertainment, shuttles, court_credit, transfer, withdrawal, reversal, opening_balance, other]
         source: { type: string, enum: [splitwise], description: Present only for imported entries }
         member_name: { type: string }
         user_id: { type: string, format: uuid }
@@ -3410,6 +4329,47 @@ components:
 
     # --- Settlement ---------------------------------------------------------
 
+    SharedExpenseInput:
+      type: object
+      additionalProperties: false
+      required: [description, occurred_on, total_cents, payer_user_id, split_method, participants]
+      properties:
+        request_id: { type: string, format: uuid, description: Required to confirm and ignored by preview. One per reviewed bill. Reuse it to retry the same bill safely. }
+        description: { type: string, minLength: 1, maxLength: 200 }
+        occurred_on: { type: string, format: date, description: Sydney calendar date. Not in the future and not more than 365 days ago. }
+        total_cents: { type: integer, format: int64, minimum: 1, maximum: 1000000 }
+        payer_user_id: { type: string, format: uuid, nullable: true, description: The member who paid. Null means the club bank paid. }
+        split_method: { type: string, enum: [equal, exact, shares] }
+        participants:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [user_id]
+            properties:
+              user_id: { type: string, format: uuid }
+              amount_cents: { type: integer, format: int64, minimum: 1, description: Required for exact. Amounts must sum to total_cents. }
+              weight: { type: integer, minimum: 1, maximum: 100, description: Required for shares. }
+        expected_preview: { type: string, minLength: 64, maxLength: 64 }
+
+    SharedExpensePreview:
+      type: object
+      properties:
+        input: { $ref: "#/components/schemas/SharedExpenseInput" }
+        payer_name: { type: string, description: Display name of the paying member, or "Club bank" }
+        fingerprint: { type: string }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              user_id: { type: string, format: uuid }
+              name: { type: string }
+              share_cents: { type: integer, format: int64, description: What this member owes. Zero for a payer who is not splitting. }
+              net_cents: { type: integer, format: int64, description: The single ledger movement for this member's account }
+
     ExpenseInput:
       type: object
       additionalProperties: false
@@ -3461,6 +4421,9 @@ components:
         extra_hours: { type: number }
         extra_rate_cents: { type: integer, format: int64 }
         shuttles_per_hour: { type: number }
+        per_hour: { type: boolean, description: Split by individual hour. Use this for the default RSVP preview. }
+        actual_shuttles: { type: integer, minimum: 0, maximum: 200, description: Count for the whole session. Omit to estimate from the hourly rate. }
+        expected_preview: { type: string, description: Fingerprint of the preview approved by the admin. }
         lines:
           type: array
           items:
@@ -3473,6 +4436,7 @@ components:
               guest_name:
                 type: string
                 description: Set to make this a guest line, counted as a head and charged to the host.
+              hours_played: { type: array, uniqueItems: true, items: { type: integer, minimum: 1 }, description: One-based session hours. When present these take precedence over the band flags. }
               in_base: { type: boolean }
               in_extra: { type: boolean }
               comped:
@@ -3497,6 +4461,7 @@ components:
         user_id: { type: string, format: uuid }
         name: { type: string }
         guest_name: { type: string }
+        hours_played: { type: array, uniqueItems: true, items: { type: integer, minimum: 1 }, description: One-based session hours. When present these take precedence over the band flags. }
         in_base: { type: boolean }
         in_extra: { type: boolean }
         comped: { type: boolean }
@@ -3506,6 +4471,10 @@ components:
       type: object
       properties:
         fingerprint: { type: string }
+        hour_bands:
+          type: array
+          description: Hourly costs in play order for hourly settlements.
+          items: { $ref: "#/components/schemas/SettlementBand" }
         bands:
           type: object
           properties:
@@ -3537,6 +4506,10 @@ components:
         - $ref: "#/components/schemas/SettlementPreview"
         - type: object
           properties:
+            settlement_id:
+              type: string
+              format: uuid
+              description: Identifies this historical settlement version for later review.
             imported:
               $ref: "#/components/schemas/ImportedSession"
             session:
@@ -3558,6 +4531,13 @@ components:
                 actual_shuttles: { type: integer, description: Present for actual-count whole-session expenses. Absent for estimated legacy settlements. }
             settled_at: { type: string, format: date-time }
             reversed_at: { type: string, format: date-time, nullable: true }
+            transaction_id: { type: string, format: uuid, description: This version's transaction, which the amend and reverse routes take. }
+            amended: { type: boolean }
+            reason: { type: string, description: Reason of the latest amend or reversal in this settlement's chain. }
+            history:
+              type: array
+              description: The chain's amends and reversals, newest first.
+              items: { $ref: "#/components/schemas/LedgerHistoryItem" }
 
     PastSession:
       type: object
@@ -3566,11 +4546,15 @@ components:
         date_basis: { type: string, enum: [title, recorded] }
         session_id: { type: string, format: uuid }
         title: { type: string }
+        status:
+          type: string
+          enum: [open, closed, cancelled]
+          description: Stored native session state. Absent for imported sessions.
         starts_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time }
         settled:
           type: boolean
-          description: False for a finished session nobody has costed yet. Shown rather than hidden.
+          description: Whether a live settlement exists. Cancelled sessions require no settlement; use status to distinguish them.
         total_cents: { type: integer, format: int64 }
         player_count: { type: integer }
 

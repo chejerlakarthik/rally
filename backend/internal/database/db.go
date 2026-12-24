@@ -64,6 +64,7 @@ func Migrate() error {
 		&models.UserNotificationPreferences{},
 		&models.UserPushToken{},
 		&models.Notification{},
+		&models.RSVPReminderBatch{},
 		&models.Announcement{},
 		// Ledger models
 		&models.Account{},
@@ -82,6 +83,27 @@ func Migrate() error {
 		return err
 	}
 
+	// charge_lines.in_base used to default to true. GORM then skipped a false
+	// value on insert, so a line that played only extra hours was stored as in
+	// the standard hours. AutoMigrate does not drop a default when the tag is
+	// removed, so drop it here. Every writer sets the column explicitly, and
+	// DROP DEFAULT is a no-op when there is none.
+	if err := DB.Exec("ALTER TABLE charge_lines ALTER COLUMN in_base DROP DEFAULT").Error; err != nil {
+		return err
+	}
+
+	// Additive lifecycle schema only: existing IDs, token addresses, owners,
+	// timestamps and preference flags are not rewritten or translated.
+	if err := applyPushDeviceConstraints(); err != nil {
+		return err
+	}
+	if err := MigrateNotificationDeliverySchema(DB); err != nil {
+		return err
+	}
+
+	if err := MigrateRSVPReminderSchema(DB); err != nil {
+		return err
+	}
 	if err := applyLedgerConstraints(); err != nil {
 		return err
 	}
@@ -100,7 +122,17 @@ func Migrate() error {
 	if err := backfillClubSettings(); err != nil {
 		return err
 	}
+	if err := RunNotificationMigration(DB, "notification-fixed-balance-threshold-v1", func(tx *gorm.DB, _ time.Time) error {
+		return tx.Model(&models.Club{}).Where("low_balance_threshold_cents <> ?", models.NotificationBalanceThresholdCents).Update("low_balance_threshold_cents", models.NotificationBalanceThresholdCents).Error
+	}); err != nil {
+		return err
+	}
 
+	if err := RunNotificationMigration(DB, RSVP48HourMigrationVersion, func(tx *gorm.DB, cutoff time.Time) error {
+		return ApplyRSVPReminderCutoverWithin(tx, cutoff)
+	}); err != nil {
+		return err
+	}
 	if err := SeedClubAccounts(); err != nil {
 		return err
 	}
@@ -246,4 +278,14 @@ func SeedDefaultClub() error {
 	}
 	log.Println("Created default club")
 	return nil
+}
+
+// Lifecycle counters are monotonic. This constraint is repeat-safe and does not
+// reset generations or revoke any registration on subsequent deployments.
+func applyPushDeviceConstraints() error {
+	return DB.Exec(`DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'push_device_generation_positive' AND conrelid = 'user_push_tokens'::regclass) THEN
+ ALTER TABLE user_push_tokens ADD CONSTRAINT push_device_generation_positive CHECK (generation >= 1);
+ END IF;
+ END $$`).Error
 }

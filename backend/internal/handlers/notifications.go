@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"errors"
 	"gorm.io/gorm"
 	"net/http"
@@ -9,9 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/middleware"
-	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
 )
 
@@ -29,7 +26,28 @@ func NewNotificationHandler(notificationService *services.NotificationService) *
 func (h *NotificationHandler) RegisterAdminRoutes(protected *gin.RouterGroup) {
 	admin := protected.Group("/admin", middleware.RequireApproved(), middleware.RequireAdmin())
 	admin.POST("/notifications/test-push", h.SendTestPush)
+	admin.GET("/sessions/:id/rsvp-reminder", h.PreviewRSVPReminder)
+	admin.POST("/sessions/:id/rsvp-reminder", h.SendRSVPReminder)
 	admin.POST("/users/:id/balance-nudge", h.SendBalanceNudge)
+	admin.GET("/notifications/:id/delivery", h.GetDeliveryStatus)
+}
+
+func (h *NotificationHandler) GetDeliveryStatus(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid notification ID"})
+		return
+	}
+	status, err := h.notificationService.GetDeliveryStatus(c.Request.Context(), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Delivery status not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load delivery status"})
+		return
+	}
+	c.JSON(http.StatusOK, status)
 }
 
 // RegisterHistoryRoutes binds approval consistently in production and tests.
@@ -107,117 +125,6 @@ func (h *NotificationHandler) GetPreferences(c *gin.Context) {
 	c.JSON(http.StatusOK, prefs)
 }
 
-// UpdatePreferencesRequest represents the request to update notification preferences
-type UpdatePreferencesRequest struct {
-	PushBalanceAlerts      *bool `json:"push_balance_alerts,omitempty"`
-	PushEnabled            *bool `json:"push_enabled,omitempty"`
-	PushSessionReminders   *bool `json:"push_session_reminders,omitempty"`
-	PushRSVPDeadlines      *bool `json:"push_rsvp_deadlines,omitempty"`
-	PushWaitlistUpdates    *bool `json:"push_waitlist_updates,omitempty"`
-	PushAdminAnnouncements *bool `json:"push_admin_announcements,omitempty"`
-}
-
-// UpdatePreferences updates the current user's notification preferences
-func (h *NotificationHandler) UpdatePreferences(c *gin.Context) {
-	user, err := middleware.GetUserFromContext(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-
-	var req UpdatePreferencesRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	// Build updates map
-	updates := make(map[string]interface{})
-	if req.PushBalanceAlerts != nil {
-		updates["push_balance_alerts"] = *req.PushBalanceAlerts
-	}
-	if req.PushEnabled != nil {
-		updates["push_enabled"] = *req.PushEnabled
-	}
-	if req.PushSessionReminders != nil {
-		updates["push_session_reminders"] = *req.PushSessionReminders
-	}
-	if req.PushRSVPDeadlines != nil {
-		updates["push_rsvp_deadlines"] = *req.PushRSVPDeadlines
-	}
-	if req.PushWaitlistUpdates != nil {
-		updates["push_waitlist_updates"] = *req.PushWaitlistUpdates
-	}
-	if req.PushAdminAnnouncements != nil {
-		updates["push_admin_announcements"] = *req.PushAdminAnnouncements
-	}
-
-	if len(updates) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No preferences to update"})
-		return
-	}
-
-	prefs, err := h.notificationService.UpdateUserPreferences(user.ID, updates)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update notification preferences"})
-		return
-	}
-
-	c.JSON(http.StatusOK, prefs)
-}
-
-// RegisterTokenRequest represents the request to register a push token
-type RegisterTokenRequest struct {
-	Token      string `json:"token" binding:"required"`
-	DeviceName string `json:"device_name"`
-}
-
-// RegisterPushToken registers a new FCM push token for the user
-func (h *NotificationHandler) RegisterPushToken(c *gin.Context) {
-	user, err := middleware.GetUserFromContext(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-
-	var req RegisterTokenRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	if err := h.notificationService.RegisterPushToken(user.ID, req.Token, req.DeviceName); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to register push token"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Push token registered successfully"})
-}
-
-// UnregisterTokenRequest represents the request to unregister a push token
-type UnregisterTokenRequest struct {
-	Token string `json:"token"`
-}
-
-// UnregisterPushToken removes a push token for the user
-func (h *NotificationHandler) UnregisterPushToken(c *gin.Context) {
-	user, err := middleware.GetUserFromContext(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-
-	var req UnregisterTokenRequest
-	c.ShouldBindJSON(&req) // Token is optional - if not provided, removes all tokens
-
-	if err := h.notificationService.UnregisterPushToken(user.ID, req.Token); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to unregister push token"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Push token unregistered successfully"})
-}
-
 // GetNotificationHistory returns the user's notification history
 func (h *NotificationHandler) GetNotificationHistory(c *gin.Context) {
 	user, err := middleware.GetUserFromContext(c)
@@ -280,7 +187,8 @@ func (h *NotificationHandler) MarkNotificationRead(c *gin.Context) {
 }
 
 // SendBalanceNudge asks one low-balance member to top up. It always creates an
-// in-app history item; push_sent tells the admin whether FCM accepted delivery.
+// in-app history item. request_id makes retries safe; delivery_state describes
+// queued or terminal outcomes without claiming receipt by the member.
 func (h *NotificationHandler) SendBalanceNudge(c *gin.Context) {
 	actor, err := middleware.GetUserFromContext(c)
 	if err != nil {
@@ -293,7 +201,19 @@ func (h *NotificationHandler) SendBalanceNudge(c *gin.Context) {
 		return
 	}
 
-	result, err := h.notificationService.SendBalanceNudge(c.Request.Context(), userID, actor.ID)
+	var request struct {
+		RequestID string `json:"request_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "request_id_required", "message": services.ErrNudgeRequestRequired.Error()})
+		return
+	}
+	requestID, parseErr := uuid.Parse(request.RequestID)
+	if parseErr != nil || requestID == uuid.Nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "request_id_required", "message": services.ErrNudgeRequestRequired.Error()})
+		return
+	}
+	result, err := h.notificationService.SendBalanceNudge(c.Request.Context(), userID, actor.ID, requestID)
 	if err == nil {
 		c.JSON(http.StatusCreated, result)
 		return
@@ -301,6 +221,8 @@ func (h *NotificationHandler) SendBalanceNudge(c *gin.Context) {
 
 	var cooldown *services.BalanceNudgeCooldownError
 	switch {
+	case errors.Is(err, services.ErrNudgeRequestConflict):
+		c.JSON(http.StatusConflict, gin.H{"code": "request_id_conflict", "message": err.Error()})
 	case errors.Is(err, services.ErrMemberNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"code": "member_not_found", "message": "Member not found."})
 	case errors.As(err, &cooldown):
@@ -321,59 +243,42 @@ func (h *NotificationHandler) SendBalanceNudge(c *gin.Context) {
 	}
 }
 
-// SendAnnouncementRequest represents the request to send an admin announcement
-type SendAnnouncementRequest struct {
-	Title string `json:"title" binding:"required"`
-	Body  string `json:"body" binding:"required"`
+// RegisterAnnouncementRoutes shares approved-admin authorization with tests.
+func (h *NotificationHandler) RegisterAnnouncementRoutes(protected *gin.RouterGroup) {
+	admin := protected.Group("/admin", middleware.RequireApproved(), middleware.RequireAdmin())
+	admin.POST("/announcements", h.SendAnnouncement)
 }
 
-// SendAnnouncement sends an announcement to all approved members (admin only)
+type SendAnnouncementRequest struct {
+	RequestID uuid.UUID `json:"request_id" binding:"required"`
+	Title     string    `json:"title" binding:"required"`
+	Body      string    `json:"body" binding:"required"`
+}
+
 func (h *NotificationHandler) SendAnnouncement(c *gin.Context) {
-	user, err := middleware.GetUserFromContext(c)
+	actor, err := middleware.GetUserFromContext(c)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
 		return
 	}
-
 	var req SendAnnouncementRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_announcement", "message": "A request ID, title and message are required."})
 		return
 	}
-
-	// Create announcement record
-	announcement := models.Announcement{
-		Title:     req.Title,
-		Body:      req.Body,
-		CreatedBy: user.ID,
-	}
-	if err := database.DB.Create(&announcement).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create announcement"})
+	publication, err := services.NewAnnouncementService(h.notificationService).Publish(actor.ID, req.RequestID, req.Title, req.Body)
+	if err == nil {
+		c.JSON(http.StatusCreated, publication)
 		return
 	}
-
-	// Get all approved members
-	var members []models.User
-	if err := database.DB.Where("membership_status = ?", models.MembershipApproved).Find(&members).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get members"})
-		return
+	switch {
+	case errors.Is(err, services.ErrAnnouncementRequestConflict):
+		c.JSON(http.StatusConflict, gin.H{"code": "announcement_request_conflict", "message": err.Error()})
+	case errors.Is(err, services.ErrAnnouncementInvalid):
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_announcement", "message": err.Error()})
+	case errors.Is(err, services.ErrAnnouncementNotAllowed):
+		c.JSON(http.StatusForbidden, gin.H{"code": "announcement_not_allowed", "message": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"code": "announcement_unavailable", "message": "Could not confirm publication. Retry the same message."})
 	}
-
-	// Send notifications to all members
-	userIDs := make([]uuid.UUID, len(members))
-	for i, m := range members {
-		userIDs[i] = m.ID
-	}
-
-	ctx := context.Background()
-	h.notificationService.SendBulkNotification(
-		ctx,
-		userIDs,
-		models.NotificationAdminAnnouncement,
-		req.Title,
-		req.Body,
-		map[string]string{"type": "admin_announcement", "announcement_id": announcement.ID.String()},
-	)
-
-	c.JSON(http.StatusCreated, announcement)
 }

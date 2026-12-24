@@ -22,7 +22,7 @@ func TestGetPreferences_CreatesDefaultsOnFirstRead(t *testing.T) {
 	if prefs.UserID != player.ID {
 		t.Fatalf("expected preferences for %s, got %s", player.ID, prefs.UserID)
 	}
-	// A new member should be opted in, otherwise reminders silently never arrive.
+	// Compatibility reads retain defaults; these flags no longer govern delivery.
 	if !prefs.PushEnabled || prefs.EmailEnabled {
 		t.Fatalf("expected push on and email off by default, got push=%v email=%v",
 			prefs.PushEnabled, prefs.EmailEnabled)
@@ -35,77 +35,22 @@ func TestGetPreferences_RequiresAuthentication(t *testing.T) {
 	h.as(nil).get("/api/users/me/notifications").expect(http.StatusUnauthorized)
 }
 
-func TestUpdatePreferences_TogglesOnlyTheFieldsProvided(t *testing.T) {
+func TestObsoleteNotificationMutationsRequireUpdateAndPreserveTokens(t *testing.T) {
 	h := newHarness(t)
 	player := makePlayer(t)
-
-	var before models.UserNotificationPreferences
-	h.as(player).get("/api/users/me/notifications").expect(http.StatusOK).decode(&before)
-
-	var after models.UserNotificationPreferences
-	h.as(player).put("/api/users/me/notifications",
-		map[string]any{"push_enabled": false}).expect(http.StatusOK).decode(&after)
-
-	if after.PushEnabled {
-		t.Fatal("expected push to be switched off")
+	token := models.UserPushToken{UserID: player.ID, Token: "retained-token"}
+	if err := database.DB.Create(&token).Error; err != nil {
+		t.Fatal(err)
 	}
-	// Omitted fields are pointers on the request, so they must be left alone.
-	if after.PushSessionReminders != before.PushSessionReminders {
-		t.Fatal("expected an omitted preference to keep its previous value")
+	h.as(player).put("/api/users/me/notifications", map[string]any{"push_enabled": false}).expect(http.StatusConflict)
+	h.as(player).post("/api/users/me/push-tokens", map[string]any{"token": "replacement"}).expect(http.StatusConflict)
+	h.as(player).request(http.MethodDelete, "/api/users/me/push-tokens", nil).expect(http.StatusConflict)
+	var stored models.UserPushToken
+	if err := database.DB.First(&stored, "id = ?", token.ID).Error; err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestUpdatePreferences_RejectsAMalformedBody(t *testing.T) {
-	h := newHarness(t)
-	player := makePlayer(t)
-
-	h.as(player).put("/api/users/me/notifications",
-		map[string]any{"push_enabled": "yes please"}).expect(http.StatusBadRequest)
-}
-
-// --- push tokens ----------------------------------------------------------
-
-func TestRegisterPushToken_StoresTheToken(t *testing.T) {
-	h := newHarness(t)
-	player := makePlayer(t)
-
-	h.as(player).post("/api/users/me/push-tokens", map[string]string{
-		"token":       "fcm-token-abc",
-		"device_name": "Pixel 8",
-	}).expect(http.StatusOK)
-
-	var count int64
-	database.DB.Model(&models.UserPushToken{}).
-		Where("user_id = ? AND token = ?", player.ID, "fcm-token-abc").Count(&count)
-	if count != 1 {
-		t.Fatalf("expected the token to be stored once, found %d", count)
-	}
-}
-
-func TestRegisterPushToken_RequiresAToken(t *testing.T) {
-	h := newHarness(t)
-	player := makePlayer(t)
-
-	h.as(player).post("/api/users/me/push-tokens",
-		map[string]string{"device_name": "Pixel 8"}).expect(http.StatusBadRequest)
-}
-
-func TestUnregisterPushToken_RemovesTheNamedToken(t *testing.T) {
-	h := newHarness(t)
-	player := makePlayer(t)
-
-	h.as(player).post("/api/users/me/push-tokens",
-		map[string]string{"token": "fcm-token-abc"}).expect(http.StatusOK)
-	h.as(player).post("/api/users/me/push-tokens",
-		map[string]string{"token": "fcm-token-def"}).expect(http.StatusOK)
-
-	h.as(player).request(http.MethodDelete, "/api/users/me/push-tokens",
-		map[string]string{"token": "fcm-token-abc"}).expect(http.StatusOK)
-
-	var remaining []models.UserPushToken
-	database.DB.Where("user_id = ?", player.ID).Find(&remaining)
-	if len(remaining) != 1 || remaining[0].Token != "fcm-token-def" {
-		t.Fatalf("expected only the other token to survive, got %+v", remaining)
+	if stored.Token != token.Token || stored.UserID != player.ID || stored.RevokedAt != nil {
+		t.Fatal("legacy mutation changed enrollment")
 	}
 }
 
@@ -199,26 +144,23 @@ func TestSendAnnouncement_RecordsItAndNotifiesApprovedMembers(t *testing.T) {
 
 	var announcement models.Announcement
 	h.as(admin).post("/api/admin/announcements", map[string]string{
-		"title": "Courts closed Friday",
-		"body":  "The venue is resurfacing the floor.",
+		"request_id": uuid.NewString(),
+		"title":      "Courts closed Friday",
+		"body":       "The venue is resurfacing the floor.",
 	}).expect(http.StatusCreated).decode(&announcement)
 
 	if announcement.CreatedBy != admin.ID {
 		t.Fatalf("expected the announcement to be attributed to the admin, got %s", announcement.CreatedBy)
 	}
 
-	// SendBulkNotification fans out to one goroutine per member and returns
-	// without waiting, so the rows appear shortly after the response.
-	got := eventually(t, func() (map[uuid.UUID]bool, bool) {
-		var notified []models.Notification
-		database.DB.Where("notification_type = ?", models.NotificationAdminAnnouncement).Find(&notified)
-
-		seen := map[uuid.UUID]bool{}
-		for _, n := range notified {
-			seen[n.UserID] = true
-		}
-		return seen, len(seen) >= 2
-	})
+	var notified []models.Notification
+	if err := database.DB.Where("notification_type = ?", models.NotificationAdminAnnouncement).Find(&notified).Error; err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, notice := range notified {
+		got[notice.UserID] = true
+	}
 
 	if !got[admin.ID] || !got[player.ID] {
 		t.Fatalf("expected both approved members to be notified, got %v", got)
@@ -237,29 +179,13 @@ func TestSendAnnouncement_RequiresATitleAndBody(t *testing.T) {
 		map[string]string{"title": "Only a title"}).expect(http.StatusBadRequest)
 }
 
-func TestEmailPreferencesRemovedAndBalancePushPreferenceSaved(t *testing.T) {
-	h := newHarness(t)
-	player := makePlayer(t)
-	var prefs map[string]any
-	h.as(player).get("/api/users/me/notifications").expect(http.StatusOK).decode(&prefs)
-	if _, exists := prefs["email_enabled"]; exists {
-		t.Fatal("email preferences remain exposed")
-	}
-	h.as(player).put("/api/users/me/notifications", map[string]any{"email_enabled": true}).expect(http.StatusBadRequest)
-	var updated models.UserNotificationPreferences
-	h.as(player).put("/api/users/me/notifications", map[string]any{"push_balance_alerts": false}).expect(http.StatusOK).decode(&updated)
-	if updated.PushBalanceAlerts {
-		t.Fatal("balance preference not saved")
-	}
-}
-
 func TestSendBalanceNudge_TargetsOneLowBalanceMember(t *testing.T) {
 	h := newHarness(t)
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
 	var result services.BalanceNudgeResult
-	h.as(admin).post("/api/admin/users/"+player.ID.String()+"/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/"+player.ID.String()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusCreated).decode(&result)
 	if result.NotificationID == uuid.Nil || result.PushSent || result.BalanceCents != 0 {
 		t.Fatalf("unexpected result: %+v", result)
@@ -273,7 +199,7 @@ func TestSendBalanceNudge_TargetsOneLowBalanceMember(t *testing.T) {
 		t.Fatalf("wrong targeted notification: %+v", notice)
 	}
 
-	h.as(admin).post("/api/admin/users/"+player.ID.String()+"/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/"+player.ID.String()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusTooManyRequests)
 }
 
@@ -283,15 +209,15 @@ func TestSendBalanceNudge_RequiresApprovedAdminAndValidTarget(t *testing.T) {
 	player := makePlayer(t)
 	pending := makePending(t)
 
-	h.as(player).post("/api/admin/users/"+admin.ID.String()+"/balance-nudge", nil).
+	h.as(player).post("/api/admin/users/"+admin.ID.String()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusForbidden)
-	h.as(admin).post("/api/admin/users/not-a-uuid/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/not-a-uuid/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusBadRequest)
-	h.as(admin).post("/api/admin/users/"+uuid.NewString()+"/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/"+uuid.NewString()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusNotFound)
-	h.as(admin).post("/api/admin/users/"+pending.ID.String()+"/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/"+pending.ID.String()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusConflict)
-	h.as(admin).post("/api/admin/users/"+admin.ID.String()+"/balance-nudge", nil).
+	h.as(admin).post("/api/admin/users/"+admin.ID.String()+"/balance-nudge", map[string]string{"request_id": uuid.NewString()}).
 		expect(http.StatusConflict)
 }
 
@@ -328,4 +254,48 @@ func TestNotificationDetail_OwnershipAndApproval(t *testing.T) {
 	other.MembershipStatus = models.MembershipPending
 	h.as(other).get("/api/users/me/notifications/history").expect(http.StatusForbidden)
 	h.as(other).get("/api/notifications/" + n.ID.String()).expect(http.StatusForbidden)
+}
+
+func TestBalanceNudgeRequestIdentityAndConflict(t *testing.T) {
+	h := newHarness(t)
+	admin, player, other := makeAdmin(t), makePlayer(t), makePlayer(t)
+	path := "/api/admin/users/" + player.ID.String() + "/balance-nudge"
+	h.as(admin).post(path, nil).expect(http.StatusBadRequest)
+	h.as(admin).post(path, map[string]string{"request_id": "not-a-uuid"}).expect(http.StatusBadRequest)
+	h.as(admin).post(path, map[string]string{"request_id": uuid.Nil.String()}).expect(http.StatusBadRequest)
+	request := map[string]string{"request_id": uuid.NewString()}
+	var first, retry services.BalanceNudgeResult
+	h.as(admin).post(path, request).expect(http.StatusCreated).decode(&first)
+	h.as(admin).post(path, request).expect(http.StatusCreated).decode(&retry)
+	if first.NotificationID != retry.NotificationID || first.RequestID != retry.RequestID {
+		t.Fatal("retry did not preserve event identity")
+	}
+	var conflict struct {
+		Code string `json:"code"`
+	}
+	h.as(admin).post("/api/admin/users/"+other.ID.String()+"/balance-nudge", request).expect(http.StatusConflict).decode(&conflict)
+	if conflict.Code != "request_id_conflict" {
+		t.Fatalf("wrong conflicting reuse result: %s", conflict.Code)
+	}
+}
+
+func TestAnnouncementRequestRetryConflictAndApprovedAdminGate(t *testing.T) {
+	h := newHarness(t)
+	admin := makeAdmin(t)
+	player := makePlayer(t)
+	request := uuid.NewString()
+	input := map[string]string{"request_id": request, "title": "News", "body": "Message"}
+	h.as(nil).post("/api/admin/announcements", input).expect(http.StatusUnauthorized)
+	h.as(player).post("/api/admin/announcements", input).expect(http.StatusForbidden)
+	var first, second services.AnnouncementPublication
+	h.as(admin).post("/api/admin/announcements", input).expect(http.StatusCreated).decode(&first)
+	h.as(admin).post("/api/admin/announcements", input).expect(http.StatusCreated).decode(&second)
+	if first.ID != second.ID || first.AudienceCount != 2 || first.QueuedCount != 0 || first.SuppressedCount != 2 {
+		t.Fatal(first, second)
+	}
+	input["body"] = "Changed"
+	h.as(admin).post("/api/admin/announcements", input).expect(http.StatusConflict)
+	admin.MembershipStatus = models.MembershipPending
+	database.DB.Model(admin).Update("membership_status", models.MembershipPending)
+	h.as(admin).post("/api/admin/announcements", input).expect(http.StatusForbidden)
 }

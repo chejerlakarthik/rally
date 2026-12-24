@@ -31,6 +31,9 @@ func main() {
 func run() (runErr error) {
 	// Load configuration
 	cfg := config.Load()
+	if err := cfg.ValidateNotificationDeliveryReadiness(); err != nil {
+		return err
+	}
 	obs, err := telemetry.Start(context.Background())
 	if err != nil {
 		return fmt.Errorf("initialize telemetry: %w", err)
@@ -64,11 +67,9 @@ func run() (runErr error) {
 	}
 	defer sqlDB.Close()
 
-	// Initialize notification service first: the RSVP service uses it to tell players
-	// when they have been promoted off a session waitlist.
+	// Initialize notifications independently of RSVP capacity and waitlist promotion.
 	notificationService := services.NewNotificationService(services.NotificationConfig{
 		Disabled:            cfg.NotificationsDisabled,
-		DisabledAllowEmail:  cfg.NotificationsDisabledAllowEmail,
 		FirebaseCredentials: cfg.FirebaseCredentials,
 		FirebaseProjectID:   cfg.FirebaseProjectID,
 		FrontendURL:         cfg.FrontendURL,
@@ -85,22 +86,10 @@ func run() (runErr error) {
 	// Initialize services
 	auth0Service := services.NewAuth0Service(cfg.Auth0Domain)
 	sessionService := services.NewSessionService().WithNotifier(notificationService)
-	rsvpService := services.NewRSVPService(notificationService)
+	rsvpService := services.NewRSVPService()
 	// Removing a member gives their upcoming spots back, which is the RSVP
 	// service's job — it owns the session lock and the waitlist promotion.
 	userService := services.NewUserService(cfg.AdminEmail).WithRSVPs(rsvpService)
-
-	// Initialize scheduler for notification cron jobs
-	var scheduler *services.SchedulerService
-	if notificationService.IsEnabled() {
-		scheduler = services.NewSchedulerService(services.SchedulerConfig{
-			NotificationService:    notificationService,
-			SessionReminderHours24: cfg.SessionReminderHours24,
-			SessionReminderHours12: cfg.SessionReminderHours12,
-			DeadlineReminderHours:  cfg.DeadlineReminderHours,
-		})
-		scheduler.Start()
-	}
 
 	// Refresh recurring sessions on startup
 	if err := sessionService.RefreshRecurringSessions(); err != nil {
@@ -120,6 +109,7 @@ func run() (runErr error) {
 	settlementHandler := handlers.NewSettlementHandler(settlementService)
 	expenseService := services.NewExpenseService(settlementService, ledgerService)
 	expenseHandler := handlers.NewExpenseHandler(expenseService)
+	sharedExpenseHandler := handlers.NewSharedExpenseHandler(services.NewSharedExpenseService(ledgerService, notificationService))
 	var planner assistant.Planner
 	var transcriber assistant.Transcriber
 	if cfg.GroqAPIKey != "" {
@@ -174,6 +164,7 @@ func run() (runErr error) {
 		adminHandler.RegisterMemberPushRoutes(protected)
 		notificationHandler.RegisterAdminRoutes(protected)
 		expenseHandler.RegisterRoutes(protected)
+		sharedExpenseHandler.RegisterRoutes(protected)
 		assistantHandler.RegisterRoutes(protected)
 		handlers.NewGameHandler(services.NewGameService()).RegisterRoutes(protected)
 		{
@@ -184,10 +175,12 @@ func run() (runErr error) {
 
 			// Notification preferences routes (available to all authenticated users)
 			protected.GET("/users/me/notifications", notificationHandler.GetPreferences)
-			protected.PUT("/users/me/notifications", notificationHandler.UpdatePreferences)
-			protected.POST("/users/me/push-tokens", notificationHandler.RegisterPushToken)
-			protected.DELETE("/users/me/push-tokens", notificationHandler.UnregisterPushToken)
+			protected.PUT("/users/me/notifications", notificationHandler.ObsoletePushMutation)
+			protected.POST("/users/me/push-tokens", notificationHandler.ObsoletePushMutation)
+			protected.DELETE("/users/me/push-tokens", notificationHandler.ObsoletePushMutation)
 			notificationHandler.RegisterHistoryRoutes(protected)
+			notificationHandler.RegisterAnnouncementRoutes(protected)
+			notificationHandler.RegisterDeviceRoutes(protected)
 
 			// These routes require approved membership
 			approved := protected.Group("")
@@ -252,7 +245,6 @@ func run() (runErr error) {
 				admin.POST("/settlements/:id/reverse", settlementHandler.ReverseSettlement)
 
 				// Announcements
-				admin.POST("/announcements", notificationHandler.SendAnnouncement)
 			}
 		}
 	}
@@ -274,17 +266,9 @@ func run() (runErr error) {
 	select {
 	case <-quit:
 	case err := <-serverError:
-		if scheduler != nil {
-			scheduler.Stop()
-		}
 		return fmt.Errorf("server stopped: %w", err)
 	}
 	log.Println("Shutting down server...")
-
-	// Stop scheduler if running
-	if scheduler != nil {
-		scheduler.Stop()
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()

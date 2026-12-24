@@ -24,12 +24,12 @@ export default function Dashboard() {
   useEffect(() => {
     let active = true;
     const refresh = () => api.listUnsettledSessions().then((data) => {
-      if (active) { setUnsettled(data.items); setExpenseError(false); }
+      if (active) { setUnsettled(data.items.filter(session => session.status !== 'cancelled')); setExpenseError(false); }
     }).catch(() => { if (active) setExpenseError(true); });
     void refresh();
+    // No interval: an idle open tab must not keep the serverless database awake.
     window.addEventListener('focus', refresh);
-    const timer = setInterval(refresh, 60_000);
-    return () => { active = false; clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => { active = false; window.removeEventListener('focus', refresh); };
   }, []);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [cancelledSessions, setCancelledSessions] = useState<Session[]>([]);
@@ -81,6 +81,9 @@ export default function Dashboard() {
       <div className="page-heading">
         <p className="page-kicker">Welcome back, {displayName(user).split(' ')[0]}</p>
         <h1 className="page-title">{activeSession ? 'Session in progress' : 'Ready for your next game?'}</h1>
+        <Link to="/sessions" className="inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-primary-700 hover:underline">
+          View all upcoming sessions <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </Link>
       </div>
 
       {!activeSession && expenseSection}
@@ -100,7 +103,7 @@ export default function Dashboard() {
       ) : (
         <section aria-labelledby="next-session-heading">
           <h2 id="next-session-heading" className="mb-3 text-base font-semibold text-slate-950">{activeSession ? 'Current session' : 'Your next game'}</h2>
-          <SessionCard currentUserId={user?.id} session={nextSession} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} featured recordScore={!!activeSession} />
+          <SessionCard isAdmin={isAdmin} currentUserId={user?.id} session={nextSession} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} featured recordScore={!!activeSession} />
         </section>
       )}
 
@@ -140,14 +143,9 @@ export default function Dashboard() {
 
       {futureSessions.length > 0 && (
         <section aria-labelledby="future-sessions-heading">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 id="future-sessions-heading" className="text-base font-semibold text-slate-950">Future sessions</h2>
-            <Link to="/sessions" className="flex min-h-11 items-center gap-1 px-1 text-sm font-semibold text-primary-700 hover:text-primary-800">
-              View sessions <ArrowRight className="h-4 w-4" />
-            </Link>
-          </div>
+          <h2 id="future-sessions-heading" className="mb-3 text-base font-semibold text-slate-950">Future sessions</h2>
           <div className="space-y-3">
-            {futureSessions.map((session) => <SessionCard currentUserId={user?.id} key={session.id} session={session} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} />)}
+            {futureSessions.map((session) => <SessionCard isAdmin={isAdmin} currentUserId={user?.id} key={session.id} session={session} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} />)}
           </div>
         </section>
       )}

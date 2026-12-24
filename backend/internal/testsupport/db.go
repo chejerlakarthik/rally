@@ -28,7 +28,9 @@ import (
 
 // truncateAll empties every table between tests. Kept in one place so a new
 // table cannot be added to the schema and forgotten in one suite's reset.
-const truncateAll = `TRUNCATE TABLE game_revisions, game_results, invitation_deliveries, splitwise_changes, splitwise_records, splitwise_participants, splitwise_imports,
+const truncateAll = `TRUNCATE TABLE
+	rsvp_reminder_batches, notification_delivery_attempts, notification_outboxes, notification_migration_records, rsvp_reminder_stages,
+	game_revisions, game_results, invitation_deliveries, splitwise_changes, splitwise_records, splitwise_participants, splitwise_imports,
 	charge_lines, settlements,
 	balance_corrections, ledger_entries, transactions, money_operations, accounts,
 	guest_rsvps, rsvps, notifications, user_push_tokens,
@@ -97,9 +99,6 @@ func withSearchPath(dsn, schema string) (string, error) {
 
 	return parsed.String(), nil
 }
-
-// Available reports whether Setup found a usable scratch database.
-func Available() bool { return dbAvailable }
 
 // RequireDB skips the test when no scratch database is configured, and otherwise
 // hands it an empty schema.

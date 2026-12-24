@@ -28,7 +28,7 @@ export default function Sessions() {
     (async () => {
       try {
         const [sessionsData, clubData] = await Promise.all([api.listSessions(), api.getClub()]);
-        setSessions(sessionsData.slice(0, 2));
+        setSessions(sessionsData);
         setClub(clubData);
       } catch (error) {
         console.error('Failed to load data:', error);
@@ -101,7 +101,7 @@ export default function Sessions() {
           ) : (
             <div className="space-y-3">
               {sessions.map((session) => (
-                <SessionCard currentUserId={user?.id} key={session.id} session={session} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} />
+                <SessionCard isAdmin={isAdmin} currentUserId={user?.id} key={session.id} session={session} venueName={club?.venue_name} courtNumber={club?.court_number} timeFormat={club?.time_format} />
               ))}
             </div>
           )}

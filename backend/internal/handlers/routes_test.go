@@ -35,6 +35,7 @@ func TestSessionRoutePathsDoNotCollide(t *testing.T) {
 		"/sessions/:id",
 		"/sessions/:id/rsvp/me",
 		"/sessions/:id/settlement",
+		"/admin/transactions/:id/amend",
 	} {
 		api.GET(path, noop)
 	}
@@ -48,6 +49,8 @@ func TestSessionRoutePathsDoNotCollide(t *testing.T) {
 		"/admin/settlements/:id/reverse",
 		"/admin/transactions/topup",
 		"/admin/transactions/:id/reverse",
+		"/admin/transactions/:id/amend",
+		"/admin/transactions/:id/amend/preview",
 		"/admin/users/:id/balance-nudge",
 	} {
 		api.POST(path, noop)

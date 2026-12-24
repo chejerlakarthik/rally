@@ -38,6 +38,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
 
+      - name: Verify notification queue deployment readiness
+        env:
+          NOTIFICATIONS_DISABLED: ${{ vars.NOTIFICATIONS_DISABLED || 'true' }}
+          NOTIFICATION_WORKER_ENABLED: ${{ vars.NOTIFICATION_WORKER_ENABLED || 'false' }}
+        run: |
+          if [[ "$NOTIFICATIONS_DISABLED" == "false" && "$NOTIFICATION_WORKER_ENABLED" != "true" ]]; then
+            echo '::error::Provision the private notification worker before enabling delivery. Stopped staging requires NOTIFICATIONS_DISABLED=true.'
+            exit 1
+          fi
+
       - name: Authenticate to Google Cloud
         id: auth
         uses: google-github-actions/auth@v3
@@ -73,6 +83,20 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: docker run --rm -e DATABASE_URL "$IMAGE" ./migrate
 
+      - name: Deploy private notification worker
+        if: vars.NOTIFICATION_WORKER_ENABLED == 'true'
+        env:
+          IMAGE: ${{ env.IMAGE }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NOTIFICATION_WORKER_SERVICE: rally-notifications
+          NOTIFICATION_WORKER_AUDIENCE: https://rally.internal/notifications/production
+          NOTIFICATION_WORKER_RUNTIME_EMAIL: ${{ vars.NOTIFICATION_WORKER_RUNTIME_EMAIL }}
+          NOTIFICATION_SCHEDULER_EMAIL: ${{ vars.NOTIFICATION_SCHEDULER_EMAIL }}
+          NOTIFICATIONS_DISABLED: ${{ vars.NOTIFICATIONS_DISABLED || 'true' }}
+          FRONTEND_URL: ${{ secrets.FRONTEND_URL }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: bash .github/scripts/notification-worker.sh deploy
+
       - name: Deploy to Cloud Run
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -89,13 +113,13 @@ jobs:
             --min 0 \
             --min-instances 0 \
             --allow-unauthenticated \
+            --update-env-vars="NOTIFICATION_WORKER_ENABLED=${{ vars.NOTIFICATION_WORKER_ENABLED || 'false' }}" \
             --update-env-vars="OTEL_ENABLED=false" \
-            --remove-env-vars="OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
+            --remove-env-vars="SESSION_REMINDER_HOURS_24,SESSION_REMINDER_HOURS_12,DEADLINE_REMINDER_HOURS,TIMEZONE,NOTIFICATIONS_DISABLED_ALLOW_EMAIL,OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
             --remove-secrets="OTEL_EXPORTER_OTLP_HEADERS" \
             --update-env-vars="GIN_MODE=release" \
             --update-env-vars="NOTIFICATIONS_DISABLED=${{ vars.NOTIFICATIONS_DISABLED || 'true' }}" \
             --update-env-vars="INVITATION_TEST_EMAILS_ENABLED=${{ vars.INVITATION_TEST_EMAILS_ENABLED || 'false' }}" \
-            --update-env-vars="TIMEZONE=Australia/Sydney" \
             --update-env-vars="FRONTEND_URL=${{ secrets.FRONTEND_URL }}" \
             --update-env-vars="AUTH0_DOMAIN=${{ secrets.AUTH0_DOMAIN }}" \
             --update-env-vars="AUTH0_AUDIENCE=${{ secrets.AUTH0_AUDIENCE }}" \
@@ -105,10 +129,7 @@ jobs:
             --update-env-vars="FIREBASE_PROJECT_ID=${{ secrets.FIREBASE_PROJECT_ID }}" \
             --update-env-vars="SENDGRID_API_KEY=${{ secrets.SENDGRID_API_KEY }}" \
             --update-env-vars="SENDGRID_FROM_EMAIL=${{ secrets.SENDGRID_FROM_EMAIL }}" \
-            --update-env-vars="SENDGRID_FROM_NAME=Rally" \
-            --update-env-vars="SESSION_REMINDER_HOURS_24=24" \
-            --update-env-vars="SESSION_REMINDER_HOURS_12=12" \
-            --update-env-vars="DEADLINE_REMINDER_HOURS=6"
+            --update-env-vars="SENDGRID_FROM_NAME=Rally"
 
       - name: Route traffic to latest revision
         run: |

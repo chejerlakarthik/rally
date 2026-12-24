@@ -42,7 +42,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t}
 
 	sessionService := services.NewSessionService()
-	rsvpService := services.NewRSVPService(nil)
+	rsvpService := services.NewRSVPService()
 	userService := services.NewUserService("").WithRSVPs(rsvpService)
 	notificationService := services.NewNotificationService(services.NotificationConfig{})
 	ledgerService := services.NewLedgerService()
@@ -93,10 +93,12 @@ func newHarness(t *testing.T) *harness {
 		api.PUT("/users/me", userHandler.UpdateMe)
 
 		api.GET("/users/me/notifications", notificationHandler.GetPreferences)
-		api.PUT("/users/me/notifications", notificationHandler.UpdatePreferences)
-		api.POST("/users/me/push-tokens", notificationHandler.RegisterPushToken)
-		api.DELETE("/users/me/push-tokens", notificationHandler.UnregisterPushToken)
+		api.PUT("/users/me/notifications", notificationHandler.ObsoletePushMutation)
+		api.POST("/users/me/push-tokens", notificationHandler.ObsoletePushMutation)
+		api.DELETE("/users/me/push-tokens", notificationHandler.ObsoletePushMutation)
 		notificationHandler.RegisterHistoryRoutes(api)
+		notificationHandler.RegisterAnnouncementRoutes(api)
+		notificationHandler.RegisterDeviceRoutes(api)
 
 		api.GET("/users", userHandler.ListMembers)
 
@@ -113,7 +115,7 @@ func newHarness(t *testing.T) *harness {
 		api.GET("/sessions/:id/settlement", settlementHandler.GetSessionSettlement)
 	}
 
-	admin := r.Group("/api/admin")
+	admin := r.Group("/api/admin", middleware.RequireApproved(), middleware.RequireAdmin())
 	{
 		admin.GET("/join-requests", adminHandler.ListJoinRequests)
 		admin.POST("/join-requests/:id/approve", adminHandler.ApproveJoinRequest)
@@ -133,7 +135,6 @@ func newHarness(t *testing.T) *harness {
 		admin.PUT("/sessions/:id/guests/:guestId", middleware.RequireApproved(), middleware.RequireAdmin(), adminHandler.SaveGuestRSVP)
 		admin.DELETE("/sessions/:id/guests/:guestId", middleware.RequireApproved(), middleware.RequireAdmin(), adminHandler.DeleteGuestRSVP)
 		admin.PUT("/club", middleware.RequireApproved(), middleware.RequireAdmin(), adminHandler.UpdateClub)
-		admin.POST("/announcements", notificationHandler.SendAnnouncement)
 
 		admin.POST("/sessions/:id/settlement/preview", settlementHandler.PreviewSettlement)
 		admin.POST("/sessions/:id/settle", settlementHandler.SettleSession)
@@ -274,22 +275,6 @@ func makeSession(t *testing.T, creator uuid.UUID, courts int) *models.Session {
 		t.Fatalf("failed to create session: %v", err)
 	}
 	return session
-}
-
-// eventually polls probe until it reports success or the deadline passes, and
-// returns its last value either way. Used for the fire-and-forget notification
-// fan-out, which returns before its rows are written.
-func eventually[T any](t *testing.T, probe func() (T, bool)) T {
-	t.Helper()
-
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		value, done := probe()
-		if done || time.Now().After(deadline) {
-			return value
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // countUsersWithAuth0ID counts user rows for a subject, for assertions about

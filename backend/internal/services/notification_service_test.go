@@ -7,7 +7,6 @@ import (
 	"firebase.google.com/go/v4/messaging"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -156,10 +155,13 @@ func (f stubPushClient) SendEachForMulticast(ctx context.Context, msg *messaging
 func TestPushDeliveryRequiresAcceptedDevice(t *testing.T) {
 	for _, mode := range []string{"no_devices", "all_failed", "partial", "accepted"} {
 		t.Run(mode, func(t *testing.T) {
-			requireDB(t)
+			rs, ss, _ := newTestServices(t)
 			user := newUser(t, "pushplayer")
 			calls := 0
-			sessionID := uuid.NewString()
+			admin := newUser(t, "pushadmin")
+			session := newSession(t, ss, admin.ID, 1)
+			sessionID := session.ID.String()
+			rsvpIn(t, rs, session.ID, user.ID)
 			ns := &NotificationService{fcmEnabled: true, frontendURL: "https://rally.test", fcmClient: stubPushClient(func(_ context.Context, msg *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
 				calls++
 				if msg.Webpush.FCMOptions.Link != "https://rally.test/sessions/"+sessionID {
@@ -169,7 +171,10 @@ func TestPushDeliveryRequiresAcceptedDevice(t *testing.T) {
 					return &messaging.BatchResponse{FailureCount: 1, Responses: []*messaging.SendResponse{{Error: errors.New("rejected")}}}, nil
 				}
 				if mode == "partial" {
-					return &messaging.BatchResponse{SuccessCount: 1, FailureCount: 1, Responses: []*messaging.SendResponse{{Success: true}, {Error: errors.New("rejected")}}}, nil
+					if calls == 1 {
+						return &messaging.BatchResponse{FailureCount: 1, Responses: []*messaging.SendResponse{{Error: errors.New("rejected")}}}, nil
+					}
+					return &messaging.BatchResponse{SuccessCount: 1, Responses: []*messaging.SendResponse{{Success: true}}}, nil
 				}
 				return &messaging.BatchResponse{SuccessCount: 1, Responses: []*messaging.SendResponse{{Success: true}}}, nil
 			})}
@@ -186,6 +191,11 @@ func TestPushDeliveryRequiresAcceptedDevice(t *testing.T) {
 			if err := ns.SendNotification(context.Background(), user.ID, models.NotificationSessionReminder, "Reminder", "Play", map[string]string{"session_id": sessionID}); err != nil {
 				t.Fatal(err)
 			}
+			if mode != "no_devices" {
+				if _, err := ns.ProcessNotificationWork(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+			}
 			notices, err := ns.GetUserNotifications(user.ID, 10, 0)
 			if err != nil || len(notices) != 1 {
 				t.Fatalf("history: %v, %v", notices, err)
@@ -193,6 +203,9 @@ func TestPushDeliveryRequiresAcceptedDevice(t *testing.T) {
 			wantSent := mode == "partial" || mode == "accepted"
 			if notices[0].PushSent != wantSent || (notices[0].PushSentAt != nil) != wantSent || notices[0].EmailSent {
 				t.Fatalf("wrong delivery state: %+v", notices[0])
+			}
+			if calls != map[string]int{"no_devices": 0, "all_failed": 1, "partial": 2, "accepted": 1}[mode] {
+				t.Fatalf("provider calls=%d", calls)
 			}
 			if mode == "no_devices" && calls != 0 {
 				t.Fatal("called FCM without devices")
@@ -274,7 +287,7 @@ func TestSendTestPushTargetsOnlyTheCallerWhileNotificationsAreDisabled(t *testin
 	}
 }
 
-func TestSendTestPushHonoursAccountOptOutAndRequiresADevice(t *testing.T) {
+func TestSendTestPushRequiresADeviceRegardlessOfOldFlags(t *testing.T) {
 	requireDB(t)
 	admin := newUser(t, "pushadmin")
 	calls := 0
@@ -289,53 +302,48 @@ func TestSendTestPushHonoursAccountOptOutAndRequiresADevice(t *testing.T) {
 	if _, err := ns.UpdateUserPreferences(admin.ID, map[string]interface{}{"push_enabled": false}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.SendTestPush(context.Background(), admin.ID); !errors.Is(err, ErrPushDisabledForUser) {
-		t.Fatalf("expected opt-out error, got %v", err)
+	if _, err := ns.SendTestPush(context.Background(), admin.ID); !errors.Is(err, ErrNoPushDevices) {
+		t.Fatalf("expected no-device error after inert old flag, got %v", err)
 	}
 	if calls != 0 {
 		t.Fatalf("called FCM %d times despite setup errors", calls)
 	}
 }
 
-func TestDisabledDeliveryAllowlistTargetsOnlyTheConfiguredEmail(t *testing.T) {
+func TestDisabledDeliveryKeepsHistoryAndSuppressesAllRecipients(t *testing.T) {
 	requireDB(t)
 	admin := newUser(t, "previewadmin")
 	other := newUser(t, "previewmember")
-	var sentTokens []string
 	ns := &NotificationService{
-		disabled: true, disabledAllowEmail: strings.ToUpper(admin.Email), fcmEnabled: true, frontendURL: "*",
-		fcmClient: stubPushClient(func(_ context.Context, msg *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
-			sentTokens = append(sentTokens, msg.Tokens...)
-			if msg.Webpush.FCMOptions != nil {
-				t.Fatalf("invalid preview frontend URL was sent to FCM: %+v", msg.Webpush.FCMOptions)
-			}
-			return &messaging.BatchResponse{SuccessCount: len(msg.Tokens), Responses: []*messaging.SendResponse{{Success: true}}}, nil
+		disabled: true, fcmEnabled: true,
+		fcmClient: stubPushClient(func(_ context.Context, _ *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
+			t.Fatal("paused automatic delivery reached FCM")
+			return nil, nil
 		}),
 	}
-	if err := ns.RegisterPushToken(admin.ID, "admin-token", "Admin browser"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ns.RegisterPushToken(other.ID, "other-token", "Other browser"); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.DB.Model(&models.Club{}).Where("true").Update("notifications_paused", true).Error; err != nil {
-		t.Fatal(err)
-	}
-
 	for _, user := range []models.User{admin, other} {
-		if err := ns.SendNotification(context.Background(), user.ID, models.NotificationAdminAnnouncement, "Preview", "Selective", nil); err != nil {
+		if err := ns.RegisterPushToken(user.ID, user.Auth0ID, "Preview browser"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ns.SendNotification(context.Background(), user.ID, models.NotificationAdminAnnouncement, "Preview", "Paused", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sentTokens) != 1 || sentTokens[0] != "admin-token" {
-		t.Fatalf("disabled allowlist delivered to the wrong devices: %v", sentTokens)
-	}
-	var notices []models.Notification
-	if err := database.DB.Find(&notices).Error; err != nil {
+	if _, err := ns.ProcessNotificationWork(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if len(notices) != 1 || notices[0].UserID != admin.ID || !notices[0].PushSent {
-		t.Fatalf("wrong selective notification history: %+v", notices)
+
+	var historyCount, suppressedCount int64
+	if err := database.DB.Model(&models.Notification{}).Where("push_sent = ?", false).Count(&historyCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.NotificationOutbox{}).
+		Where("state = ? AND last_error_code = ?", models.DeliverySuppressed, "deployment_paused").
+		Count(&suppressedCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if historyCount != 2 || suppressedCount != 2 {
+		t.Fatalf("expected two historical and suppressed notifications, got history=%d suppressed=%d", historyCount, suppressedCount)
 	}
 }
 
@@ -360,7 +368,7 @@ func TestConcurrentPushTokenRegistration(t *testing.T) {
 	}
 }
 
-func TestSettlementBalancePushRoutesToMoney(t *testing.T) {
+func TestSettlementChargesIncludeBalanceWarningAndRouteToOriginalSplit(t *testing.T) {
 	for _, balanceType := range []models.NotificationType{models.NotificationBalanceLow, models.NotificationBalanceNegative} {
 		t.Run(string(balanceType), func(t *testing.T) {
 			f := newSettlementFixture(t, 24, 10000)
@@ -373,10 +381,10 @@ func TestSettlementBalancePushRoutesToMoney(t *testing.T) {
 			calls := 0
 			notifier := &NotificationService{fcmEnabled: true, frontendURL: "https://rally.test", fcmClient: stubPushClient(func(_ context.Context, message *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
 				calls++
-				if message.Data["type"] != string(balanceType) || message.Data["balance_cents"] == "" {
+				if message.Data["type"] != string(models.NotificationSessionCharge) || message.Data["balance_after_cents"] == "" || message.Data["charge_cents"] == "" || message.Data["settlement_id"] == "" {
 					t.Errorf("incomplete balance payload: %+v", message.Data)
 				}
-				if message.Webpush.FCMOptions.Link != "https://rally.test/money" {
+				if message.Webpush.FCMOptions.Link != "https://rally.test/sessions/"+f.session.ID.String()+"/settlement?settlement_id="+message.Data["settlement_id"] {
 					t.Errorf("wrong balance link: %s", message.Webpush.FCMOptions.Link)
 				}
 				return &messaging.BatchResponse{SuccessCount: 1, Responses: []*messaging.SendResponse{{Success: true}}}, nil
@@ -386,6 +394,9 @@ func TestSettlementBalancePushRoutesToMoney(t *testing.T) {
 			}
 			f.settlement.WithNotifier(notifier)
 			if _, _, err := f.settlement.Settle(SettleInput{SessionID: f.session.ID, Lines: []LineInput{{UserID: player.ID, InBase: true}}, SettledBy: f.admin.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := notifier.ProcessNotificationWork(context.Background(), 10); err != nil {
 				t.Fatal(err)
 			}
 			if calls != 1 {
@@ -487,7 +498,13 @@ func TestBalanceNudgeReportsAcceptedBackgroundPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.PushSent || delivered == nil {
+	if result.PushSent || result.DeliveryState != models.DeliveryPending || delivered != nil {
+		t.Fatalf("nudge was not persisted as pending work: %+v", result)
+	}
+	if _, err := ns.ProcessNotificationWork(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if delivered == nil {
 		t.Fatalf("push was not accepted: %+v", result)
 	}
 	if delivered.Data["type"] != string(models.NotificationBalanceLow) || delivered.Webpush.FCMOptions.Link != "https://rally.test/money" {

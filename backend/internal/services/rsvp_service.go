@@ -1,9 +1,7 @@
 package services
 
 import (
-	"context"
 	"errors"
-	"log"
 
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
@@ -13,18 +11,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// WaitlistNotifier is the slice of NotificationService that RSVPService needs in
-// order to tell players they have been promoted off the waitlist.
-type WaitlistNotifier interface {
-	SendNotification(ctx context.Context, userID uuid.UUID, notifType models.NotificationType, title, body string, data map[string]string) error
-}
+// RSVPService owns capacity and waitlist promotion without notification side effects.
+type RSVPService struct{}
 
-type RSVPService struct {
-	notifier WaitlistNotifier
-}
-
-func NewRSVPService(notifier WaitlistNotifier) *RSVPService {
-	return &RSVPService{notifier: notifier}
+func NewRSVPService() *RSVPService {
+	return &RSVPService{}
 }
 
 type RSVPInput struct {
@@ -49,8 +40,9 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 		now := utils.NowInSydney()
 		isLate := now.After(session.RSVPDeadline)
 
-		if !byAdmin && isLate {
-			return nil, errors.New("RSVP deadline has passed")
+		if !byAdmin && input.Status == models.RSVPStatusIn &&
+			(session.StartsAt == nil || !now.Before(*session.StartsAt)) {
+			return nil, errors.New("cannot mark IN once the session has started")
 		}
 
 		existing := true
@@ -69,24 +61,31 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 
 		wasConfirmed := existing && rsvp.Status == models.RSVPStatusIn
 
-		// Apply the capacity rule. Admin-added players bypass it.
+		// Only new attendance requests compete for capacity. An IN retry must
+		// retain its confirmed place, even when an admin has exceeded the cap.
 		status := input.Status
-		if status == models.RSVPStatusIn && !byAdmin {
+		if status == models.RSVPStatusIn && !byAdmin && !wasConfirmed {
 			confirmed, err := countConfirmed(tx, input.SessionID)
 			if err != nil {
 				return nil, err
 			}
-			if wasConfirmed {
-				// The spot we already hold is not competition for ourselves.
-				confirmed--
-			}
-
 			if confirmed >= session.MaxPlayers {
 				status = models.RSVPStatusWaitlisted
 			}
 		}
 
 		if existing {
+			// A previous OUT/Maybe response can become a late attendance request.
+			// Keep the flag once set, including while a player waits for a spot.
+			if isLate && input.Status == models.RSVPStatusIn &&
+				rsvp.Status != models.RSVPStatusIn && rsvp.Status != models.RSVPStatusWaitlisted {
+				rsvp.IsLateRSVP = true
+			}
+			if status == models.RSVPStatusWaitlisted && rsvp.Status != models.RSVPStatusWaitlisted {
+				// Queue order starts when attendance is requested, not when an
+				// earlier OUT/Maybe response was recorded. Retries keep their place.
+				rsvp.RSVPTimestamp = now
+			}
 			rsvp.Status = status
 			if byAdmin {
 				rsvp.AddedByAdmin = true
@@ -165,8 +164,7 @@ func (s *RSVPService) PromoteFromWaitlist(sessionID uuid.UUID) error {
 }
 
 // withSessionLock runs fn with the session row locked FOR UPDATE, so concurrent
-// RSVPs cannot both claim the last spot. Players fn promotes are notified only
-// after the transaction commits.
+// RSVPs cannot both claim the last spot. Promotion stays inside the transaction.
 func (s *RSVPService) withSessionLock(
 	sessionID uuid.UUID,
 	fn func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error),
@@ -181,7 +179,6 @@ func (s *RSVPService) withRSVPLocks(
 	fn func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error),
 ) error {
 	var session models.Session
-	var promoted []uuid.UUID
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		if payerID != uuid.Nil {
@@ -196,7 +193,7 @@ func (s *RSVPService) withRSVPLocks(
 		}
 
 		var err error
-		promoted, err = fn(tx, session)
+		_, err = fn(tx, session)
 		return err
 	})
 
@@ -204,7 +201,6 @@ func (s *RSVPService) withRSVPLocks(
 		return err
 	}
 
-	s.notifyPromoted(promoted, session)
 	return nil
 }
 
@@ -265,29 +261,6 @@ func promoteWithinTx(tx *gorm.DB, session models.Session) ([]uuid.UUID, error) {
 	}
 
 	return ids, nil
-}
-
-// notifyPromoted tells players they have moved off the waitlist. Failures are logged
-// but never surfaced — the promotion itself is already committed.
-func (s *RSVPService) notifyPromoted(userIDs []uuid.UUID, session models.Session) {
-	if len(userIDs) == 0 || s.notifier == nil {
-		return
-	}
-
-	ctx := context.Background()
-	dateStr := utils.FormatDateForDisplay(session.SessionDate)
-	title := "You're in!"
-	body := "A spot opened up for " + session.Title + " on " + dateStr + ". You're off the waitlist and confirmed to play."
-	data := map[string]string{
-		"type":       string(models.NotificationWaitlistUpdate),
-		"session_id": session.ID.String(),
-	}
-
-	for _, userID := range userIDs {
-		if err := s.notifier.SendNotification(ctx, userID, models.NotificationWaitlistUpdate, title, body, data); err != nil {
-			log.Printf("Error notifying promoted user %s: %v", userID, err)
-		}
-	}
 }
 
 // waitlistOrder is the single definition of queue order: earliest RSVP first, with
@@ -400,18 +373,6 @@ func (s *RSVPService) GetRSVPSummary(sessionID uuid.UUID) (*RSVPSummary, error) 
 		MaxPlayers:      session.MaxPlayers,
 		SpotsLeft:       spotsLeft,
 	}, nil
-}
-
-// GetConfirmedPlayers returns players who have RSVP'd IN, ordered by timestamp
-func (s *RSVPService) GetConfirmedPlayers(sessionID uuid.UUID) ([]models.RSVP, error) {
-	var rsvps []models.RSVP
-	if err := database.DB.Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
-		Preload("User").
-		Order(waitlistOrder).
-		Find(&rsvps).Error; err != nil {
-		return nil, err
-	}
-	return rsvps, nil
 }
 
 // AssignWaitlistPositions numbers the waitlisted entries in a slice that is already

@@ -1,3 +1,4 @@
+import ThemeSwitch from '../components/ui/ThemeSwitch';
 import { Clock, LogOut, UserX } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import Avatar from '../components/ui/Avatar';
@@ -14,6 +15,7 @@ export default function PendingApproval() {
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-8 max-w-md w-full text-center">
+        <div className="flex justify-end"><ThemeSwitch /></div>
         <div
           className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-6 ${
             removed ? 'bg-slate-200' : 'bg-amber-100'

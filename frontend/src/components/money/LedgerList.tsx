@@ -1,32 +1,26 @@
-import { ArrowLeftRight, ArrowUpRight, Clapperboard, Landmark, PiggyBank, ReceiptText, RotateCcw, Split, Utensils } from 'lucide-react';
+import { Split } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import CorrectionHistory from './CorrectionHistory';
 import { formatInTimeZone } from 'date-fns-tz';
 import { formatCents } from './format';
-import ShuttleIcon from './ShuttleIcon';
-import LedgerGameRow from './LedgerGameRow';
+import { CATEGORIES } from './categories';
+import LedgerGroupRow from './LedgerGroupRow';
 import type { LedgerActivityView } from '../../types';
 
-const CATEGORIES = {
-  topup: { label: 'Top-up', Icon: PiggyBank, style: 'bg-emerald-50 text-emerald-700' },
-  session: { label: 'Session', Icon: ShuttleIcon, style: 'bg-primary-50 text-primary-700' },
-  food: { label: 'Food and drink', Icon: Utensils, style: 'bg-orange-50 text-orange-700' },
-  entertainment: { label: 'Entertainment', Icon: Clapperboard, style: 'bg-violet-50 text-violet-700' },
-  shuttles: { label: 'Shuttles', Icon: ShuttleIcon, style: 'bg-primary-50 text-primary-700' },
-  court_credit: { label: 'Court credit', Icon: Landmark, style: 'bg-sky-50 text-sky-700' },
-  transfer: { label: 'Member transfer', Icon: ArrowLeftRight, style: 'bg-slate-100 text-slate-600' },
-  withdrawal: { label: 'Paid out', Icon: ArrowUpRight, style: 'bg-slate-100 text-slate-600' },
-  reversal: { label: 'Reversal', Icon: RotateCcw, style: 'bg-slate-100 text-slate-600' },
-  opening_balance: { label: 'Opening balance', Icon: ReceiptText, style: 'bg-slate-100 text-slate-600' },
-  other: { label: 'Other transaction', Icon: ReceiptText, style: 'bg-slate-100 text-slate-600' },
-};
-
-export default function LedgerList({ entries, showMember = false, userId }: { entries: LedgerActivityView[]; showMember?: boolean; userId?: string }) {
+/**
+ * `onChanged` is passed only for an admin: it turns on Amend and Reverse for
+ * session games and shared expenses, and runs after either succeeds.
+ */
+export default function LedgerList({ entries, showMember = false, userId, onChanged }: { entries: LedgerActivityView[]; showMember?: boolean; userId?: string; onChanged?: () => void }) {
   return (
     <ul aria-label="Transactions" className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
       {entries.map((activity) => {
-        if (activity.game) return <LedgerGameRow key={activity.id} id={activity.id} game={activity.game} occurredAt={activity.occurred_at} userId={userId} mineOnly={!showMember} />;
+        if (activity.game || activity.expense) return <LedgerGroupRow key={activity.id} activity={activity} userId={userId} mineOnly={!showMember} onChanged={onChanged} />;
         const entry = activity.entry;
         if (!entry) return null;
         const isCredit = entry.amount_cents >= 0;
+        const canCorrect = onChanged && entry.kind === 'player_topup' && !entry.reversed;
+        const amendURL = `/admin/transactions/${entry.transaction_id}/amend`;
         const { label, Icon, style } = CATEGORIES[entry.category] ?? CATEGORIES.other;
         return (
           <li key={entry.id} className="flex items-start gap-3 p-4">
@@ -49,8 +43,19 @@ export default function LedgerList({ entries, showMember = false, userId }: { en
                 {entry.source === 'splitwise' && <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-emerald-800" title="Imported from Splitwise">
                   <Split className="h-3 w-3" aria-hidden="true" />Source: Splitwise
                 </span>}
+                {activity.topup_history?.some((item) => item.action === 'amended') && <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Amended</span>}
                 {entry.reversed && <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Reversed</span>}
+                {canCorrect && <>
+                  <Link className="underline" to={amendURL} aria-label={`Amend ${entry.description || 'top-up'}`}>Amend</Link>
+                  <Link className="underline" to={`${amendURL}?action=reverse`} aria-label={`Reverse ${entry.description || 'top-up'}`}>Reverse</Link>
+                </>}
               </div>
+              {activity.topup_history && activity.topup_history.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-slate-600">View correction history</summary>
+                  <CorrectionHistory history={activity.topup_history} className="mt-2" />
+                </details>
+              )}
             </div>
           </li>
         );

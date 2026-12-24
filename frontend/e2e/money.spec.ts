@@ -22,8 +22,8 @@ test('member can read balances, filter the ledger and recover failed reads', asy
   await page.getByText('Show my transactions only', { exact: true }).click();
   await expect(page.getByRole('switch', { name: 'Show my transactions only' })).not.toBeChecked();
   await expect.poll(() => filters[filters.length - 1]).toBe('all:all:0');
-  await page.getByText('Top-ups only', { exact: true }).click();
-  await expect(page.getByRole('switch', { name: 'Top-ups only' })).toBeChecked();
+  await page.getByRole('combobox', { name: 'Transaction type' }).selectOption('topup');
+  await expect(page.getByRole('combobox', { name: 'Transaction type' })).toHaveValue('topup');
   await expect.poll(() => filters[filters.length - 1]).toBe('all:topup:0');
   expect(filters[0]).toBe('mine:all:0');
   await page.getByRole('tab', { name: 'Club assets' }).click();
@@ -34,6 +34,29 @@ test('member can read balances, filter the ledger and recover failed reads', asy
   await expect(cards.getByText('$50.00', { exact: true })).toBeVisible();
   await expect(cards.getByText('12 shuttles in the bag')).toBeVisible();
   await expect(page.getByRole('button', { name: /Record purchase|Record top-up/i })).toHaveCount(0);
+});
+
+test.describe('Admin balance list', () => {
+  test.use({ identity: 'admin' });
+
+  test('keeps the reminder beside the balance and both member rows the same height', async ({ page }) => {
+    await page.route('**/api/accounts', route => json(route, {
+      items: [
+        { user_id: 'hari', name: 'Hari', balance_cents: -4059 },
+        { user_id: 'srini', name: 'Srini', balance_cents: 2535 },
+      ],
+    }));
+    await page.goto('/money');
+    const nudge = page.getByRole('button', { name: 'Remind Hari to top up' });
+    await expect(nudge).toBeVisible();
+    const debtRow = page.getByRole('listitem').filter({ has: nudge });
+    const creditRow = page.getByRole('listitem').filter({ hasText: 'Srini' });
+    const button = (await nudge.boundingBox())!;
+    const balance = (await debtRow.getByText('-$40.59').boundingBox())!;
+    expect(button.x + button.width).toBeLessThanOrEqual(balance.x);
+    expect(button.y + button.height / 2).toBeCloseTo(balance.y + balance.height / 2);
+    expect((await debtRow.boundingBox())!.height).toBe((await creditRow.boundingBox())!.height);
+  });
 });
 
 test.describe('Admin top-ups', () => {

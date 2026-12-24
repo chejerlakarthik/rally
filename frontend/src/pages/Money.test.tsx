@@ -31,7 +31,7 @@ const balances: PlayerBalance[] = [
 
 const entries: LedgerEntryView[] = [
   {
-    id: 'e1',
+    id: 'e1', transaction_id: 't1',
     occurred_at: '2026-08-25T21:15:00+10:00',
     kind: 'session_settlement', category: 'session', member_name: 'Karthik', inactive: false,
     description: 'Tuesday session',
@@ -40,7 +40,7 @@ const entries: LedgerEntryView[] = [
     reversed: false,
   },
   {
-    id: 'e2',
+    id: 'e2', transaction_id: 't2',
     occurred_at: '2026-08-19T09:02:00+10:00',
     kind: 'player_topup', category: 'topup', member_name: 'Karthik', inactive: false,
     description: 'Bank transfer',
@@ -78,7 +78,7 @@ beforeEach(() => {
   });
   vi.mocked(api.getLedgerActivity).mockResolvedValue({ items: entries.map((entry) => ({ id: entry.id, occurred_at: entry.occurred_at, entry })), total: 2 });
   vi.mocked(api.nudgeBalance).mockResolvedValue({
-    notification_id: 'notice-1', balance_cents: -825, push_sent: true,
+    notification_id: 'notice-1', balance_cents: -825, push_sent: false, delivery_state: 'pending',
     next_allowed_at: '2026-10-08T12:00:00Z',
   });
 });
@@ -197,6 +197,21 @@ describe('Money', () => {
     expect(screen.queryByText('Record a top-up')).not.toBeInTheDocument();
   });
 
+  it('links an admin to the shared expense form', async () => {
+    mockAuth({ isAdmin: true });
+    renderPage();
+
+    expect(await screen.findByRole('link', { name: 'Record expense' })).toHaveAttribute('href', '/admin/expenses/new');
+  });
+
+  it('hides the shared expense link from members who are not admins', async () => {
+    mockAuth({ isAdmin: false });
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText('Karthik')).toBeInTheDocument());
+    expect(screen.queryByRole('link', { name: 'Record expense' })).not.toBeInTheDocument();
+  });
+
   it('offers the top-up form to an admin', async () => {
     mockAuth({ isAdmin: true });
     vi.mocked(api.getClub).mockResolvedValue({
@@ -223,14 +238,14 @@ describe('Money', () => {
     mockAuth({ isAdmin: true });
     renderPage();
 
-    const nudge = await screen.findByRole('button', { name: 'Nudge Jono to top up' });
-    expect(screen.queryByRole('button', { name: 'Nudge Priya to top up' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Nudge Karthik to top up' })).not.toBeInTheDocument();
+    const nudge = await screen.findByRole('button', { name: 'Remind Jono to top up' });
+    expect(screen.queryByRole('button', { name: 'Remind Priya to top up' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remind Karthik to top up' })).not.toBeInTheDocument();
 
     await userEvent.click(nudge);
-    await waitFor(() => expect(api.nudgeBalance).toHaveBeenCalledWith('u3'));
+    await waitFor(() => expect(api.nudgeBalance).toHaveBeenCalledWith('u3', expect.any(String)));
     expect(await screen.findByText('Push nudge queued for Jono.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Nudge Jono to top up' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Recorded' })).toBeDisabled();
   });
 
   it('explains when a nudge is saved without push delivery', async () => {
@@ -241,8 +256,8 @@ describe('Money', () => {
     });
     renderPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Nudge Jono to top up' }));
-    expect(await screen.findByText('Jono will see the nudge in Rally; push is unavailable or disabled.')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Remind Jono to top up' }));
+    expect(await screen.findByText("Jono's reminder is recorded in Rally; push is suppressed or unavailable.")).toBeInTheDocument();
   });
 
   it('reports a load failure instead of showing an empty ledger', async () => {

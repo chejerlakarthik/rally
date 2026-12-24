@@ -5,13 +5,13 @@ self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data?.FCM_MSG?.data || event.notification.data || {};
   const id = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
   const uuid = new RegExp(`^${id}$`);
-  const resource = new RegExp(`^/(?:sessions/${id}(?:/settlement)?|notifications/${id})$`);
+  const resource = new RegExp(`^/(?:sessions/${id}(?:/settlement(?:\\?settlement_id=${id})?)?|notifications/${id})$`);
   const safePath = typeof data.destination_path === 'string' &&
     (['/money', '/notifications', '/dashboard'].includes(data.destination_path) || resource.test(data.destination_path));
   const path = safePath ? data.destination_path
-    : uuid.test(data.session_id || '') ? `/sessions/${data.session_id}${['session_charge', 'session_charge_reversed'].includes(data.type) ? '/settlement' : ''}`
+    : uuid.test(data.session_id || '') ? `/sessions/${data.session_id}${['session_charge', 'session_charge_reversed', 'transaction_amended'].includes(data.type) ? `/settlement${uuid.test(data.settlement_id || '') ? `?settlement_id=${data.settlement_id}` : ''}` : ''}`
     : data.type === 'push_test' ? '/dashboard'
-    : ['balance_low', 'balance_negative'].includes(data.type) ? '/money'
+    : ['balance_low', 'balance_negative', 'shared_expense', 'transaction_amended'].includes(data.type) ? '/money'
     : uuid.test(data.notification_id || '') ? `/notifications/${data.notification_id}` : '/notifications';
   const url = new URL(path, self.location.origin).href;
   event.waitUntil((async () => {

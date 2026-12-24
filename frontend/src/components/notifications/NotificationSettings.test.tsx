@@ -1,137 +1,112 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import NotificationSettings from './NotificationSettings';
 import { notificationService } from '../../services/notifications';
-
-vi.mock('../../services/notifications', () => ({
-  notificationService: {
-    isPushSupported: vi.fn().mockReturnValue(true),
-    getPermissionStatus: vi.fn().mockReturnValue('granted'),
-    getPreferences: vi.fn().mockResolvedValue({
-      id: 'pref-1',
-      user_id: 'user-1',
-      push_enabled: true,
-      push_session_reminders: true,
-      push_rsvp_deadlines: true,
-      push_waitlist_updates: true,
-      push_admin_announcements: true,
-      email_enabled: true,
-      email_session_reminders: true,
-      email_rsvp_deadlines: true,
-      email_waitlist_updates: true,
-      email_admin_announcements: true,
-    }),
-    updatePreferences: vi.fn().mockResolvedValue({
-      id: 'pref-1',
-      user_id: 'user-1',
-      push_enabled: false,
-      push_session_reminders: true,
-      push_rsvp_deadlines: true,
-      push_waitlist_updates: true,
-      push_admin_announcements: true,
-      email_enabled: true,
-      email_session_reminders: true,
-      email_rsvp_deadlines: true,
-      email_waitlist_updates: true,
-      email_admin_announcements: true,
-    }),
-    enablePushNotifications: vi.fn().mockResolvedValue(true),
-    sendTestPush: vi.fn().mockResolvedValue({ accepted_devices: 1, attempted_devices: 1 }),
-  },
-}));
-
-beforeEach(() => {
-  vi.clearAllMocks();
-  vi.mocked(notificationService.isPushSupported).mockReturnValue(true);
-  vi.mocked(notificationService.getPermissionStatus).mockReturnValue('granted');
-  vi.mocked(notificationService.getPreferences).mockResolvedValue({
-    id: 'pref-1', user_id: 'user-1', push_enabled: true,
-    push_session_reminders: true, push_rsvp_deadlines: true,
-    push_waitlist_updates: true, push_admin_announcements: true,
-  } as never);
-  vi.mocked(notificationService.updatePreferences).mockResolvedValue({
-    id: 'pref-1', user_id: 'user-1', push_enabled: false,
-    push_session_reminders: true, push_rsvp_deadlines: true,
-    push_waitlist_updates: true, push_admin_announcements: true,
-  } as never);
-  vi.mocked(notificationService.enablePushNotifications).mockResolvedValue(true);
-  vi.mocked(notificationService.sendTestPush).mockResolvedValue({ accepted_devices: 1, attempted_devices: 1 });
+vi.mock('../../context/useAuth', () => ({ useAuth: () => ({ user: { id: 'member' } }) }));
+vi.mock('../../services/notifications', () => ({ notificationService: {
+ isPushSupported: vi.fn(() => true), getPermissionStatus: vi.fn(() => 'granted'),
+ restorePushNotifications: vi.fn(async () => true), enablePushNotifications: vi.fn(async () => true), disablePushNotifications: vi.fn(async () => {}), sendTestPush: vi.fn(async () => ({ accepted_devices: 1, attempted_devices: 1 }))
+} }));
+beforeEach(() => { vi.clearAllMocks(); vi.mocked(notificationService.restorePushNotifications).mockResolvedValue(true); vi.mocked(notificationService.isPushSupported).mockReturnValue(true); vi.mocked(notificationService.getPermissionStatus).mockReturnValue('granted'); vi.mocked(notificationService.disablePushNotifications).mockResolvedValue(); });
+it('shows one device control and no account or category switches', async () => {
+ render(<NotificationSettings />); expect(await screen.findByRole('button', { name: 'Disable on this device' })).toBeInTheDocument();
+ expect(screen.queryByRole('switch')).not.toBeInTheDocument(); expect(notificationService.enablePushNotifications).not.toHaveBeenCalled();
+});
+it('requires explicit enable after startup finds no registration', async () => {
+ vi.mocked(notificationService.restorePushNotifications).mockResolvedValue(false);
+ render(<NotificationSettings />); fireEvent.click(await screen.findByRole('button', { name: 'Enable on this device' }));
+ await waitFor(() => expect(notificationService.enablePushNotifications).toHaveBeenCalledWith('member'));
+ expect(screen.getByRole('status', { name: 'Device push status' })).toHaveTextContent('Enabled');
+});
+it('does not claim disable success when backend or Firebase cleanup fails', async () => {
+ vi.mocked(notificationService.disablePushNotifications).mockRejectedValue(new Error('offline'));
+ render(<NotificationSettings />); fireEvent.click(await screen.findByRole('button', { name: 'Disable on this device' }));
+ expect(await screen.findByRole('alert')).toHaveTextContent('has not confirmed success'); expect(screen.queryByText('Push disabled on this device.')).not.toBeInTheDocument();
+});
+it.each(['denied', 'unsupported'] as const)('permits explicit disable despite %s browser permission', async permission => {
+ vi.mocked(notificationService.getPermissionStatus).mockReturnValue(permission);
+ render(<NotificationSettings />); const button = await screen.findByRole('button', { name: 'Disable on this device' });expect(button).toBeEnabled();fireEvent.click(button);
+ await waitFor(() => expect(notificationService.disablePushNotifications).toHaveBeenCalledWith('member'));
+});
+it('shows unsupported help without requesting permission', async () => {
+ vi.mocked(notificationService.isPushSupported).mockReturnValue(false);vi.mocked(notificationService.restorePushNotifications).mockResolvedValue(false);
+ render(<NotificationSettings />); expect(await screen.findByRole('button', { name: 'Enable on this device' })).toBeDisabled();expect(screen.getByText(/Push is unavailable/)).toBeInTheDocument();
+});
+it('shows load failures explicitly and lets members check again', async () => {
+ vi.mocked(notificationService.restorePushNotifications).mockRejectedValueOnce(new Error('offline'));
+ render(<NotificationSettings />); expect(await screen.findByRole('alert')).toHaveTextContent('Could not check');fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+ expect(await screen.findByRole('button', { name: 'Disable on this device' })).toBeInTheDocument();
+});
+it('retains admin self-test only', async () => {
+ render(<NotificationSettings isAdmin />);fireEvent.click(await screen.findByRole('button', { name: 'Send test notification' }));
+ expect(await screen.findByText('Test notification accepted by 1 of 1 registered devices.')).toBeInTheDocument();
 });
 
-describe('NotificationSettings Component', () => {
-
-  it('loads and renders notification settings', async () => {
-    render(<NotificationSettings />);
-
-    await waitFor(() => {
-      expect(screen.getAllByText('Push Notifications').length).toBeGreaterThan(0);
-      expect(screen.getByText('Session Reminders')).toBeInTheDocument();
-      expect(screen.getByText('RSVP Deadlines')).toBeInTheDocument();
-      expect(screen.getByText('Waitlist Updates')).toBeInTheDocument();
-      expect(screen.getByText('Club Announcements')).toBeInTheDocument();
-    });
-  });
+it('describes reminders using each session deadline rather than a fixed close time', async () => {
+ render(<NotificationSettings />);
+ await screen.findByRole('button', { name: 'Disable on this device' });
+ const policy = screen.getByText(/Check each session's RSVP deadline/);
+ expect(policy).toHaveTextContent('96 and 60 hours');
+ expect(policy).toHaveTextContent('its RSVP window is open');
+ expect(policy).not.toHaveTextContent('48 hours');
 });
 
-it('repairs registration even when browser permission is already granted', async () => {
-  const { notificationService } = await import('../../services/notifications');
-  vi.mocked(notificationService.enablePushNotifications).mockResolvedValueOnce(false);
-  render(<NotificationSettings />);
-  await screen.findByText('Enable on this device');
-  expect(notificationService.enablePushNotifications).toHaveBeenCalled();
-  expect(screen.queryByText('Email Notifications')).not.toBeInTheDocument();
+it('shows the device setup status only once after enabling and checking again', async () => {
+ vi.mocked(notificationService.restorePushNotifications).mockResolvedValueOnce(false).mockResolvedValue(true);
+ render(<NotificationSettings />);
+ fireEvent.click(await screen.findByRole('button', { name: 'Enable on this device' }));
+ await screen.findByRole('button', { name: 'Disable on this device' });
+ expect(screen.getAllByText('Enabled', { exact: true })).toHaveLength(1);
+ fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+ expect(await screen.findByText('Device check complete.')).toBeInTheDocument();
+ expect(screen.getAllByText('Enabled', { exact: true })).toHaveLength(1);
 });
 
-it('reports a settings save failure without claiming push is enabled', async () => {
-  const { notificationService } = await import('../../services/notifications');
-  vi.mocked(notificationService.enablePushNotifications).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  vi.mocked(notificationService.updatePreferences).mockRejectedValueOnce(new Error('offline'));
-  render(<NotificationSettings />);
-  const button = await screen.findByText('Enable on this device');
-  fireEvent.click(button);
-  await screen.findByText('Failed to enable push notifications');
-  expect(screen.queryByText('Push notifications enabled on this device.')).not.toBeInTheDocument();
+it('makes a manual recheck visible and prevents another action until it finishes', async () => {
+ let resolve!: (value: boolean) => void;
+ const pending = new Promise<boolean>(done => { resolve = done; });
+ vi.mocked(notificationService.restorePushNotifications).mockResolvedValueOnce(true).mockReturnValueOnce(pending);
+ render(<NotificationSettings isAdmin />);
+ fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+ expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+ expect(screen.getByRole('status', { name: 'Device push status' })).toHaveTextContent('Checking…');
+ expect(screen.getByRole('button', { name: 'Disable on this device' })).toBeDisabled();
+ expect(screen.getByRole('button', { name: 'Send test notification' })).toBeDisabled();
+ resolve(true);
+ expect(await screen.findByText('Device check complete.')).toBeInTheDocument();
+ expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled();
 });
 
-it('reports the device as ready only after token registration and the account preference save', async () => {
-  const { notificationService } = await import('../../services/notifications');
-  vi.mocked(notificationService.getPermissionStatus).mockReturnValueOnce('default').mockReturnValue('granted');
-  vi.mocked(notificationService.getPreferences).mockResolvedValueOnce({ push_enabled: false } as never);
-  vi.mocked(notificationService.updatePreferences).mockResolvedValueOnce({ push_enabled: true } as never);
-  render(<NotificationSettings />);
-  fireEvent.click(await screen.findByText('Enable on this device'));
-  await screen.findByText('This device is registered for push notifications');
-  expect(screen.getByText('Push notifications enabled on this device.')).toBeInTheDocument();
-  expect(notificationService.updatePreferences).toHaveBeenCalledWith({ push_enabled: true });
+it('shows a green enabled badge beside the heading for a confirmed device', async () => {
+ render(<NotificationSettings />);
+ await screen.findByRole('button', { name: 'Disable on this device' });
+ const badge = screen.getByRole('status', { name: 'Device push status' });
+ expect(badge).toHaveTextContent(/^Enabled$/);
+ expect(badge).toHaveClass('text-emerald-700');
+ expect(badge.parentElement).toContainElement(screen.getByRole('heading', { name: 'Push notifications' }));
+ expect(screen.queryByText(/^Push set up on this device\.?$/)).not.toBeInTheDocument();
 });
 
- it.each(['registration fails', 'permission denied', 'unsupported browser'])(
-  'can disable account alerts when %s', async (mode) => {
-    const { notificationService } = await import('../../services/notifications');
-    if (mode === 'registration fails') vi.mocked(notificationService.enablePushNotifications).mockResolvedValueOnce(false);
-    if (mode === 'permission denied') vi.mocked(notificationService.getPermissionStatus).mockReturnValueOnce('denied').mockReturnValueOnce('denied');
-    if (mode === 'unsupported browser') vi.mocked(notificationService.isPushSupported).mockReturnValueOnce(false);
-    render(<NotificationSettings />);
-    const toggle = await screen.findByRole('switch', { name: 'Account push alerts' });
-    expect(toggle).toHaveAttribute('aria-checked', 'true');
-    const registrationCalls = vi.mocked(notificationService.enablePushNotifications).mock.calls.length;
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
-    expect(notificationService.updatePreferences).toHaveBeenCalledWith({ push_enabled: false });
-    expect(notificationService.enablePushNotifications).toHaveBeenCalledTimes(registrationCalls);
-  }
-);
-
-it('lets an admin send a self-targeted push test after device setup', async () => {
-  const { notificationService } = await import('../../services/notifications');
-  render(<NotificationSettings isAdmin />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Send test notification' }));
-  await screen.findByText('Test notification accepted by 1 of 1 registered device.');
-  expect(notificationService.sendTestPush).toHaveBeenCalledOnce();
+it('shows disabled when this browser has no registration', async () => {
+ vi.mocked(notificationService.restorePushNotifications).mockResolvedValue(false);
+ render(<NotificationSettings />);
+ await screen.findByRole('button', { name: 'Enable on this device' });
+ expect(screen.getByRole('status', { name: 'Device push status' })).toHaveTextContent(/^Disabled$/);
 });
 
-it('does not expose the push test to members', async () => {
-  render(<NotificationSettings />);
-  await screen.findByText('This device is registered for push notifications');
-  expect(screen.queryByRole('button', { name: 'Send test notification' })).not.toBeInTheDocument();
+it('does not retain a green status after a failed device recheck', async () => {
+ vi.mocked(notificationService.restorePushNotifications).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('offline'));
+ render(<NotificationSettings />);
+ fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+ await screen.findByRole('alert');
+ const badge = screen.getByRole('status', { name: 'Device push status' });
+ expect(badge).toHaveTextContent(/^Not confirmed$/);
+ expect(badge).not.toHaveClass('text-emerald-700');
+});
+
+it('shows blocked instead of enabled when browser permission is denied', async () => {
+ vi.mocked(notificationService.getPermissionStatus).mockReturnValue('denied');
+ render(<NotificationSettings />);
+ await screen.findByRole('button', { name: 'Disable on this device' });
+ expect(screen.getByRole('status', { name: 'Device push status' })).toHaveTextContent(/^Blocked$/);
 });

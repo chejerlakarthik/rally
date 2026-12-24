@@ -10,15 +10,19 @@ import (
 // No arbitrary URL in a stored/provider payload can become a navigation target.
 func NotificationDestination(data map[string]string) string {
 	if id, err := uuid.Parse(data["session_id"]); err == nil {
-		if data["type"] == "session_charge" || data["type"] == "session_charge_reversed" {
-			return "/sessions/" + id.String() + "/settlement"
+		if data["type"] == "session_charge" || data["type"] == "session_charge_reversed" || data["type"] == "transaction_amended" {
+			path := "/sessions/" + id.String() + "/settlement"
+			if settlementID, err := uuid.Parse(data["settlement_id"]); err == nil {
+				path += "?settlement_id=" + settlementID.String()
+			}
+			return path
 		}
 		return "/sessions/" + id.String()
 	}
 	switch data["type"] {
 	case "push_test":
 		return "/dashboard"
-	case "balance_low", "balance_negative":
+	case "balance_low", "balance_negative", "shared_expense", "transaction_amended":
 		return "/money"
 	}
 	if id, err := uuid.Parse(data["notification_id"]); err == nil {

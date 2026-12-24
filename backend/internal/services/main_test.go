@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -12,6 +11,7 @@ import (
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/testsupport"
+	"gorm.io/gorm"
 )
 
 // These tests exercise real SQL — transaction boundaries and row locks are the whole
@@ -30,7 +30,7 @@ func requireDB(t *testing.T) {
 	testsupport.RequireDB(t)
 }
 
-// recordingNotifier captures waitlist promotion notifications.
+// recordingNotifier captures notification side effects from services under test.
 type recordingNotifier struct {
 	mu   sync.Mutex
 	sent []sentNotification
@@ -40,19 +40,6 @@ type sentNotification struct {
 	UserID uuid.UUID
 	Type   models.NotificationType
 	Title  string
-}
-
-func (n *recordingNotifier) SendNotification(
-	_ context.Context,
-	userID uuid.UUID,
-	notifType models.NotificationType,
-	title, _ string,
-	_ map[string]string,
-) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.sent = append(n.sent, sentNotification{UserID: userID, Type: notifType, Title: title})
-	return nil
 }
 
 func (n *recordingNotifier) notifiedUsers() []uuid.UUID {
@@ -72,13 +59,13 @@ func (n *recordingNotifier) reset() {
 	n.sent = nil
 }
 
-// newTestServices returns the services under test plus the notifier they report to.
+// newTestServices returns RSVP/session services and a recorder for unrelated alerts.
 func newTestServices(t *testing.T) (*RSVPService, *SessionService, *recordingNotifier) {
 	t.Helper()
 	requireDB(t)
 
 	notifier := &recordingNotifier{}
-	return NewRSVPService(notifier), NewSessionService(), notifier
+	return NewRSVPService(), NewSessionService(), notifier
 }
 
 // newUser creates an approved player.
@@ -163,4 +150,15 @@ func summaryOf(t *testing.T, rs *RSVPService, sessionID uuid.UUID) *RSVPSummary 
 		t.Fatalf("failed to read summary: %v", err)
 	}
 	return summary
+}
+
+func (n *recordingNotifier) QueueNotificationWithin(tx *gorm.DB, notification *models.Notification, key string, due, expires time.Time) (*models.NotificationOutbox, error) {
+	outbox, err := QueueNotificationWithin(tx, notification, key, due, expires)
+	if err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sent = append(n.sent, sentNotification{UserID: notification.UserID, Type: notification.NotificationType, Title: notification.Title})
+	return outbox, nil
 }

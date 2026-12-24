@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
 )
@@ -138,21 +139,27 @@ func TestRecordTopupRejectsBadInput(t *testing.T) {
 	}).expect(http.StatusBadRequest)
 }
 
-// A correction is a reversal, and a second reversal of the same transaction is
-// refused with a code the frontend can act on.
-func TestReverseTransactionIsAcceptedOnceOnly(t *testing.T) {
+// Spec 018: the generic reversal route has handlers only for session
+// settlements and shared expenses. A top-up keeps its own rules, so the route
+// refuses it with a code the frontend can act on, and writes nothing.
+func TestReverseTransactionRefusesKindsWithoutAHandler(t *testing.T) {
 	h := newHarness(t)
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	id := topup(t, h, admin, player, 5000)
+	var withdrawal models.Transaction
+	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&withdrawal)
+	id := withdrawal.ID
 	path := fmt.Sprintf("/api/admin/transactions/%s/reverse", id)
 
-	h.as(admin).post(path, map[string]any{"description": "wrong player"}).expect(http.StatusCreated)
-
-	body := h.as(admin).post(path, nil).expect(http.StatusConflict).ledgerError()
-	if body.Code != "transaction_already_reversed" {
-		t.Errorf("code = %q, want transaction_already_reversed", body.Code)
+	body := h.as(admin).post(path, map[string]any{"reason": "wrong player", "request_id": uuid.NewString()}).
+		expect(http.StatusUnprocessableEntity).ledgerError()
+	if body.Code != "not_correctable" {
+		t.Errorf("code = %q, want not_correctable", body.Code)
+	}
+	var reversals int64
+	if err := database.DB.Model(&models.Transaction{}).Where("reverses_transaction_id = ?", id).Count(&reversals).Error; err != nil || reversals != 0 {
+		t.Fatalf("refused reversal wrote %d reversals: %v", reversals, err)
 	}
 }
 
@@ -162,6 +169,11 @@ func TestReverseTransactionRejectsAnUnknownID(t *testing.T) {
 
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", uuid.New()), nil).
 		expect(http.StatusBadRequest)
+	body := h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", uuid.New()),
+		map[string]any{"reason": "typo", "request_id": uuid.NewString()}).expect(http.StatusNotFound).ledgerError()
+	if body.Code != "not_found" {
+		t.Errorf("code = %q, want not_found", body.Code)
+	}
 	h.as(admin).post("/api/admin/transactions/not-a-uuid/reverse", nil).
 		expect(http.StatusBadRequest)
 }

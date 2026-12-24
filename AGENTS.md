@@ -84,7 +84,7 @@ does not need a key. See `specs/006-session-expense-assistant/quickstart.md`.
 ```bash
 cd frontend
 cp .env.example .env        # configure environment
-npm install
+npm ci
 npm run dev                 # starts on :5173, proxies /api → localhost:8080
 npm run build               # tsc -b && vite build
 npm run lint                # eslint
@@ -161,11 +161,11 @@ handler chain at registration time, so using the wrong group silently skips the 
 **Service layer pattern:** Handlers → Services → GORM/DB. Services contain business logic; handlers do request parsing and response formatting. The global `database.DB` is used directly by services (no DI).
 
 **Key business rules in services:**
-- `RSVPService`: enforces each stored session deadline, prevents IN→OUT after deadline (unless admin), tracks `is_late_rsvp` and `added_by_admin` flags. Enforces session capacity inside a transaction that locks the session row (`SELECT ... FOR UPDATE`): an "in" request for a full session is stored as `waitlisted` instead, and freeing a confirmed spot auto-promotes the longest-waiting player and notifies them. Admins bypass the cap.
+- `RSVPService`: enforces each stored session deadline, prevents IN→OUT after deadline (unless admin), tracks `is_late_rsvp` and `added_by_admin` flags. Enforces session capacity inside a transaction that locks the session row (`SELECT ... FOR UPDATE`): an "in" request for a full session is stored as `waitlisted` instead, and freeing a confirmed spot auto-promotes the longest-waiting player. The promoted RSVP appears in the session roster. Admins bypass the cap.
 - `SessionService`: calculates `max_players` from courts (1→6, 2→10, 3→16), generates recurring sessions, sets RSVP deadlines from the club default in elapsed hours before the resolved session start (initially 50). Admins can override one deadline. Changing the default replaces all future deadlines atomically, including custom deadlines. Past deadlines stay unchanged.
   Cancellation locks the session and atomically stores its status, optional reason, an
   announcement and notification history for every approved member. Only the first request
-  sends email/push through existing preferences and notification stops. Finished or settled
+  queues push delivery under the deployment and club stops. Finished or settled
   sessions cannot be cancelled. Cancellation retains RSVPs and blocks edits, deletion and
   waitlist promotion. Other recurring dates stay intact. Announcements include Sydney dates
   and the next non-cancelled session, or an explicit no-next-session message.
@@ -180,11 +180,19 @@ handler chain at registration time, so using the wrong group silently skips the 
   blocks removal until the admin assigns a replacement payer. Guest saves lock the payer
   before the session so removal cannot race a new guest assignment. Once all checks pass,
   removal cancels the member's upcoming RSVPs, promoting from the waitlist.
-- `SchedulerService`: hourly cron sends 24h/12h session reminders and 6h deadline alerts
-- `NotificationService`: FCM push only. Uses the configured Firebase project and Cloud Run Application Default Credentials, or explicit local credentials. Automatic email alerts are removed; SendGrid remains only for explicit invitations. The browser uses a dedicated push-worker scope and embeds public Firebase config during the build.
+- `NotificationService`: persists member notification history and durable outbox intent in the originating transaction; the private OIDC-authenticated notification worker drains per-device attempts with bounded retries, provider TTLs and delivery-state accounting. FCM uses the configured Firebase project and Cloud Run Application Default Credentials, or explicit local credentials. Automatic member email alerts are not a channel; SendGrid remains only for explicit invitations. The browser uses a dedicated push-worker scope and embeds public Firebase config during the build.
+- `Notification worker`: Cloud Scheduler invokes the private Cloud Run worker every twelve hours. A separate health check follows two minutes later. The worker queues RSVP reminders at 96 and 60 elapsed hours before session start only for members without an RSVP, drains durable delivery work, and reports backlog/terminal failures. The stored session deadline controls eligibility. Club defaults and per-session overrides remain configurable (initial default: 50 hours). The API no longer runs the legacy reminder scheduler. Settlement charges, low/negative balance alerts, admin nudges, announcements and cancellations enter the same outbox; the public API never sends these automatically.
 - `InvitationService`: admin-only preview and explicit send/resend for approved members who have not signed in. Preview and send share an escaped HTML template. `InvitationDelivery` records provider acceptance, failure, or uncertainty, never claims inbox delivery, and separates test attempts. Request IDs and a one-minute per-address cooldown prevent duplicate submissions. Member sends obey both notification stops. `INVITATION_TEST_EMAILS_ENABLED=true` permits only explicit test copies to the signed-in admin while those stops remain active. It defaults to false. No send occurs when adding a member or opening a preview.
 - `LedgerService`: **the only writer of ledger entries.** Posts a transaction and its entries inside one DB transaction, locking the accounts it touches `FOR UPDATE` in `id` order, then asserts the club-position identity and rolls back if it does not come to zero. Balances are derived by aggregating entries — there is no cached balance column, so drift is impossible. Corrections are reversing transactions; nothing updates or deletes an entry.
 - `SettlementService`: costs a played session into two bands (standard hours, optional extension), splits each band equally among only its own participants, and hands the resulting movements to `LedgerService`. Locks the session row like the RSVP capacity check. Refuses to drive shuttle stock negative, and refuses to settle a session twice. Session reversal locks the session and atomically posts the exact ledger inverse with reversal metadata. Generic transaction reversal delegates session charges to this same path; reversal transactions cannot themselves be reversed
+- `TransactionCorrector`: supports reviewed amends and reversals for native session
+  settlements and shared expenses. It appends the exact inverse and any replacement
+  atomically. Use [spec 018](specs/018-transaction-amend/spec.md) for valuation, replay,
+  correction history and notification rules.
+- `SharedExpenseService`: records a non-session bill paid by a member or the club bank.
+  The payer's net entry combines payment and their own share. Use
+  [spec 016](specs/016-shared-expense/spec.md) for split and funding rules and spec 018
+  for edits and shares in the ledger.
 - `ExpenseService`: prepares and confirms actual-count expenses for 2 or 3 hours.
   It defaults to confirmed RSVPs and accepts a separate extra-hour subset. Actual
   shuttle stock is consumed once; its value splits 2:1 by time for three hours.
@@ -225,6 +233,8 @@ also has a `BeforeSave` hook that derives `starts_at`/`ends_at` from the date pl
 ### Money
 
 Read `.specify/memory/constitution.md` principles V–VII before touching any of this.
+A **session expense** covers courts and shuttles and allocates **charges**. A **shared
+expense** is a separate bill with participant **shares** and a member or club-bank **payer**.
 
 - **Integer cents everywhere.** No floats for currency, in models, services, JSON or the
   database. The frontend divides by 100 only in `formatCents`.
@@ -282,7 +292,7 @@ session history cards link to score entry; imported Splitwise cards do not.
 
 **API client:** `services/api.ts` — singleton Axios instance with Bearer token interceptor. All backend calls go through this.
 
-**State management:** No global store. Uses `AuthContext` for user state and `useApi`/`useApiMutation` hooks for per-component data fetching.
+**State management:** No global store. Uses `AuthContext` for user state and component-local state for requests.
 
 **Vite dev proxy:** `/api` requests forward to `http://localhost:8080` in development.
 

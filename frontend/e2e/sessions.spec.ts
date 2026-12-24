@@ -107,14 +107,20 @@ test('cards retain main RSVP pills with avatars and coloured borders', async ({ 
   await page.route(/\/api\/sessions(?:\?.*)?$/, route => json(route, [{ ...session, rsvps }]));
   await page.goto('/dashboard');
   const responses = page.getByRole('list', { name: 'Player responses' });
-  for (const [name, label, colour] of [
-    ['Alex', 'Confirmed', 'rgb(134, 239, 172)'], ['Blair', 'Tentative', 'rgb(252, 211, 77)'],
-    ['Casey', 'Not attending', 'rgb(252, 165, 165)'], ['Drew', 'Waitlisted', 'rgb(252, 211, 77)'],
-  ]) {
-    const chip = responses.getByRole('listitem', { name: `${name}, ${label}`, exact: true });
-    await expect(chip.getByText(name, { exact: true })).toBeVisible();
-    await expect(chip.locator('[aria-hidden="true"]').first()).toBeVisible();
-    await expect(chip).toHaveCSS('border-color', colour);
+  const chips = [
+    { name: 'Alex', label: 'Confirmed', light: 'rgb(134, 239, 172)', dark: 'rgb(22, 163, 74)' },
+    { name: 'Blair', label: 'Tentative', light: 'rgb(252, 211, 77)', dark: 'rgb(217, 119, 6)' },
+    { name: 'Casey', label: 'Not attending', light: 'rgb(252, 165, 165)', dark: 'rgb(220, 38, 38)' },
+    { name: 'Drew', label: 'Waitlisted', light: 'rgb(252, 211, 77)', dark: 'rgb(217, 119, 6)' },
+  ];
+  for (const theme of ['dark', 'light'] as const) {
+    if (theme === 'light') await page.getByRole('switch', { name: 'Dark mode' }).click();
+    for (const chip of chips) {
+      const item = responses.getByRole('listitem', { name: `${chip.name}, ${chip.label}`, exact: true });
+      await expect(item.getByText(chip.name, { exact: true })).toBeVisible();
+      await expect(item.locator('[aria-hidden="true"]').first()).toBeVisible();
+      await expect(item).toHaveCSS('border-color', chip[theme]);
+    }
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

@@ -1,6 +1,6 @@
 # Validation Guide
 
-These scenarios validate future implementation; no notification code was changed by this planning task.
+This guide covers the six forward-only implementation releases for issue 81. Use synthetic members and a disposable database for local checks. Pull-request preview runs validate schema migration and deploy the stopped notification worker without sending member push alerts.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ npm run build
 npm test -- --run
 ```
 
-Use the repository’s Playwright script/configuration for new E2E cases; inspect `frontend/package.json` rather than invent a runner command. Add outbox/device tables to truncation before running database tests.
+Use the Playwright script/configuration in `frontend/package.json` for browser cases. Add outbox/device tables to truncation before running database tests.
 
 ## Independent demonstrations
 
@@ -27,11 +27,13 @@ Use the repository’s Playwright script/configuration for new E2E cases; inspec
 2. **Navigation**: Exercise all category links in foreground, service-worker click and history, signed in/out. Charge opens `/sessions/:id/settlement`; OAuth returns there and foreign event access is blocked.
 3. **Device controls**: Enable A/B; disable A; reload/sign out/in/open another tab. Only B remains active. Ordinary sign-out of B preserves its registration. Switch accounts on shared installation and retire the former account’s local registration. Migrate registrations with every combination of old flags and prove tokens/ownership remain intact and usable without a permission prompt; run migration twice and verify explicitly enabled/revoked device states are not reset.
 4. **Durability**: Queue an existing message; interrupt worker before send, after provider acceptance and before outcome write. Restart safely. Two concurrent workers create one logical event; accepted devices are not intentionally retried; ambiguous acceptance is uncertain.
-5. **RSVP**: Clock at start minus 96h/60h/48h, exactly on boundaries and across Sydney DST. None/IN/OUT/waitlisted cases; late creation; outage across stages; time edit; cancellation; stopped delivery; rollout skips past stages and never reopens an old closed window; all still-open custom windows become 48h.
+5. **RSVP**: Clock at start minus 96h/60h and the configured deadline, exactly on boundaries and across Sydney DST. None/IN/OUT/waitlisted cases; late creation; outage across stages; time edit; cancellation; stopped delivery; rollout skips past stages without changing deadlines; the initial default remains 50h; custom and bulk deadline changes update future reminder usefulness without replaying past-due stages.
 6. **Charges**: Split with regular, extra-hour and guest shares. Check one event/member, exact aggregated cents and balance snapshot at negative/$0/$19.99/$20 boundaries. Zero-cost split still gives included members receipts. Rollback/retry/import creates no extra event. Top-up before delayed delivery does not rewrite the snapshot. Reversal suppresses pending receipts and creates one correction/member; re-settlement creates distinct receipts with settlement-specific destinations.
 7. **Nudges**: Concurrent admins, repeated request ID, 24-hour cooldown, no device, pause and balance rising before dispatch. Outcome never claims delivery when only queued/history recorded. Automatic charge alerts do not consume manual cooldown.
 8. **Announcements/cleanup**: Repeated publish/cancel creates one publication and recipient event set; removed members suppressed at send. Waitlist still promotes without notifications. Old history remains readable.
 
 ## Deployment rehearsal
 
-In a synthetic preview environment, verify private worker authentication (anonymous/member calls fail), least-privilege scheduler invocation, minute cadence, stop controls, transient retries, backlog expiry and logs without tokens. Rehearse explicit migration and old/new client compatibility before production rollout. Configure an independent alert for failed scheduler runs, overdue outbox work or terminal/uncertain provider attempts; the worker cannot be its own sole outage monitor.
+Each pull request's Preview Deploy workflow provisions an isolated preview branch, runs the explicit migration, seeds synthetic fixtures, deploys the API with notification delivery stopped, and deploys a private worker with its own OIDC audience. The preview Hosting channel is separate from production. The workflow is not an invitation to send a real member push; use the fake provider for delivery assertions and keep the global stop in preview.
+
+Before enabling delivery in any environment, verify anonymous/member calls cannot invoke the worker, only the configured scheduler identity can invoke it, and the one-minute schedule, retry/expiry behavior, stop controls and overdue/terminal health monitoring are active. Inspect logs for aggregate counts and error codes only; never log tokens or revocation proofs. Re-run migrations to verify idempotence and check old clients receive the forward-compatible update-required response where specified. Production activation and real-device self-tests are separate operational actions and are not part of routine PR validation.

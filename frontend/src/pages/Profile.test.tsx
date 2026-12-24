@@ -9,8 +9,6 @@ vi.mock('../context/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../services/api', () => ({
   api: {
     updateMe: vi.fn(),
-    getNotificationPreferences: vi.fn(),
-    updateNotificationPreferences: vi.fn(),
   },
 }));
 // The notification panel has its own tests; it is not what this page is about.

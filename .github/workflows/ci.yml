@@ -42,8 +42,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Test private notification worker deployment protocol
+        run: bash .github/scripts/notification-worker.test.sh
+
       - name: Test registry retention filters
         run: bash .github/scripts/registry-retention.test.sh
+
+      - name: Test preview cleanup verification
+        run: bash .github/scripts/preview-cleanup.test.sh
 
       - name: Set up Go
         uses: actions/setup-go@v6

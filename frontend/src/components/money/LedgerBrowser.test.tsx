@@ -8,7 +8,7 @@ import LedgerBrowser from './LedgerBrowser';
 vi.mock('../../services/api', () => ({ api: { getLedgerActivity: vi.fn() } }));
 const entry = (i: number, overrides: Partial<LedgerEntryView> = {}): LedgerActivityView => ({
   id: `e${i}`, occurred_at: '2026-09-22T15:00:00Z', entry: {
-  id: `e${i}`, occurred_at: '2026-09-22T15:00:00Z', kind: 'splitwise_import',
+  id: `e${i}`, transaction_id: `t${i}`, occurred_at: '2026-09-22T15:00:00Z', kind: 'splitwise_import',
   description: `Game - 22/09 (${i})`, category: 'session', source: 'splitwise',
   member_name: 'Karthik', user_id: 'u1', inactive: false, amount_cents: -1300,
   balance_after_cents: 7755, reversed: false, ...overrides,
@@ -23,7 +23,7 @@ describe('Ledger browser', () => {
     mock.mockResolvedValue({ items: [entry(1)], total: 1 });
     renderBrowser();
     expect(await screen.findByText('Game - 22/09 (1)')).toBeInTheDocument();
-    expect(mock).toHaveBeenCalledWith('mine', false, 50, 0);
+    expect(mock).toHaveBeenCalledWith('mine', 'all', 50, 0);
     expect(screen.getByRole('switch', { name: 'Show my transactions only' })).toBeChecked();
     expect(screen.getByText('Source: Splitwise')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Session' })).toBeInTheDocument();
@@ -40,9 +40,9 @@ describe('Ledger browser', () => {
     await screen.findByText('Game - 22/09 (1)');
     await user.click(screen.getByRole('switch', { name: 'Show my transactions only' }));
     expect(await screen.findByText('Ram · Inactive')).toBeInTheDocument();
-    await user.click(screen.getByRole('switch', { name: 'Top-ups only' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Transaction type' }), 'topup');
     expect(await screen.findByText('Bank transfer')).toBeInTheDocument();
-    expect(mock).toHaveBeenLastCalledWith('all', true, 50, 0);
+    expect(mock).toHaveBeenLastCalledWith('all', 'topup', 50, 0);
     expect(screen.getByRole('img', { name: 'Top-up' })).toBeInTheDocument();
     expect(screen.queryByText('Source: Splitwise')).not.toBeInTheDocument();
   });
@@ -58,7 +58,7 @@ describe('Ledger browser', () => {
     await user.click(screen.getByRole('button', { name: 'Load older transactions' }));
     await screen.findByText('113 of 113 entries · End of history');
     expect(within(screen.getByRole('list', { name: 'Transactions' })).getAllByRole('listitem')).toHaveLength(113);
-    expect(mock).toHaveBeenLastCalledWith('mine', false, 50, 100);
+    expect(mock).toHaveBeenLastCalledWith('mine', 'all', 50, 100);
     expect(screen.queryByRole('button', { name: 'Load older transactions' })).not.toBeInTheDocument();
   });
 
@@ -72,7 +72,7 @@ describe('Ledger browser', () => {
     expect(screen.getByText('Game - 22/09 (1)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Game - 22/09 (2)')).toBeInTheDocument();
-    expect(mock).toHaveBeenLastCalledWith('mine', false, 50, 1);
+    expect(mock).toHaveBeenLastCalledWith('mine', 'all', 50, 1);
   });
 
   it('does not duplicate rows or get stuck when a new entry shifts the next page', async () => {
@@ -102,11 +102,11 @@ describe('Ledger browser', () => {
     const user = userEvent.setup(); renderBrowser();
     await screen.findByText('Game - 22/09 (1)');
     await user.click(screen.getByRole('button', { name: 'Load older transactions' }));
-    await user.click(screen.getByRole('switch', { name: 'Top-ups only' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Transaction type' }), 'topup');
     await screen.findByText('New filter');
     await act(async () => resolvePage({ items: [entry(2)], total: 2 }));
     expect(screen.queryByText('Game - 22/09 (2)')).not.toBeInTheDocument();
-    expect(mock).toHaveBeenLastCalledWith('mine', true, 50, 0);
+    expect(mock).toHaveBeenLastCalledWith('mine', 'topup', 50, 0);
   });
 
   it('ignores a stale initial response after a scope change', async () => {

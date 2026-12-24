@@ -1,43 +1,30 @@
-# Tasks: transaction corrections and shared expenses
+# Tasks for transaction corrections and shared expenses
 
-Audited 2026-10-25 against the current checkout and GitHub's merged PR list.
-Checked items are complete at the stated scope. An existing primitive does not
-mean its new shared-expense or member-correction integration is complete.
-Evidence and requirement-by-requirement gaps: [implementation-status.md](implementation-status.md).
+## Delivery status
 
-Design completed 2026-10-26 after merging PR #103 (`9b83151`).
-[implementation-design.md](implementation-design.md), [data-model.md](data-model.md),
-[research.md](research.md), contracts/ and quickstart.md are the implementation inputs.
-The ignored local plan.md is the Spec Kit entry point; implementation-design.md is
-the tracked summary. D/S/R identifiers below retain the historical scope audit.
-Sequential T identifiers below are the executable work list; unchecked means unbuilt.
+Updated 24 December 2026.
 
-## Delivery checklist
+- [x] Durable operation model, strict review protocol and financial lock ordering shipped
+  through PRs #104–#110. [Lock-order evidence](financial-lock-order.md)
+- [x] Shared expense entry, allocation, grouped history and personal-spend exclusion
+  shipped in #124. [Shared expense spec](../016-shared-expense/spec.md)
+- [x] Reviewed native-session and shared-expense amendments and reversals, retained
+  valuations, correction history and expandable shared expense shares shipped in #143.
+  [Amendment spec](../018-transaction-amend/spec.md)
+- [x] Reviewed native top-up correction of member, amount, date and note, with exact reversal.
+- [x] All, Sessions, Top-ups and Shared expenses ledger type filters.
 
-The T-series tasks below are the authoritative detailed checklist. **7 of 60
-complete; 53 pending.** Completed implementation is tracked separately from whether
-its PR has merged.
+The October–November checklist below records the original implementation proposal. Its
+checkboxes preserve the status of that proposal. Use the delivery status above and
+[implementation-status.md](implementation-status.md) to determine follow-up scope.
+Spec 018 supersedes the earlier amendment design for settlements and shared expenses.
 
-- [x] Finish the design/contracts and task sequence (T001; PR #104).
-- [x] Add durable operation model/migration (T002–T003; PR #105).
-- [x] Add protocol regression tests, strict input/review DTOs and transaction runner (T004–T006; merged PR #106).
-- [x] Apply early financial table locks across existing write paths and audit callers (T007; standalone increment).
-- [ ] Finish foundation integration: membership/RSVP consistency, reviewed reversal services/routes and frontend API helpers (T008–T014).
-- [ ] Deliver top-up correction/reversal editor, review, history and refresh (T015–T024).
-- [ ] Deliver shared-expense entry, allocation, grouping and spend exclusion (T025–T036).
-- [ ] Deliver shared-expense correction/reversal and audit chains (T046–T051; after entry).
-- [ ] Deliver native-session corrections with frozen historical costs and stock delta valuation (T037–T045; can run alongside shared work after foundation/top-up review).
-- [ ] Complete cross-type history/filter/date/paging behavior (T052–T056; basic history ships with each feature).
-- [ ] Complete full regression, migration/rollout and desktop/mobile verification (T057–T060; test each increment throughout).
+## Historical implementation plan
 
 **Next packet:** F002 — serialized role/status changes and last-admin safety, after
 F001 merges. F001 implementation and local validation are complete; see
 [f001-profile-field-ownership.md](f001-profile-field-ownership.md) and the
 [packet checklist](foundation-work-packets.md).
-T008–T014 remain the milestone rollups for F001–F014.
-T007 evidence: [financial-lock-order.md](financial-lock-order.md).
-T004–T006 are internal foundation only: no reviewed endpoint or new user-facing
-correction flow is exposed yet. Evidence: [foundation-protocol.md](foundation-protocol.md).
 
 ## Specification — done
 

@@ -1,6 +1,6 @@
 # Review and rollout
 
-The local review app runs at http://localhost:5173. It has four upcoming test sessions so the two-session member limit and full admin schedule can be compared. Club Settings is configured with venue BadmintonWorx Norwest, Court 8 and 12-hour time. Local notification delivery is disabled.
+The local review app runs at http://localhost:5173. It has four upcoming test sessions so reviewers can follow the dashboard link from the two-game preview to the full member schedule. Club Settings is configured with venue BadmintonWorx Norwest, Court 8 and 12-hour time. Local notification delivery is disabled.
 
 Review Sessions, the dashboard's Future sessions section, and Admin > Club Settings. Save 24-hour time, revisit a session, then restore 12-hour time. Both values persist across reloads. A blank court number clears it. Capacity continues to use the session's court count, not its court number.
 

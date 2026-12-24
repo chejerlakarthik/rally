@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,6 +281,15 @@ func RequireAdmin() gin.HandlerFunc {
 			return
 		}
 
+		// Role and membership status are independent columns, so an admin role
+		// alone is not enough: a pending or removed "admin" must not reach any
+		// admin route, whichever group it was registered on.
+		if !u.IsApproved() {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Membership not approved"})
+			c.Abort()
+			return
+		}
+
 		if !u.IsAdmin() {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Admin access required"})
 			c.Abort()
@@ -305,14 +313,4 @@ func GetUserFromContext(c *gin.Context) (*models.User, error) {
 	}
 
 	return u, nil
-}
-
-// ContextKey type for context keys
-type ContextKey string
-
-const UserContextKey ContextKey = "user"
-
-// WithUser adds user to standard context
-func WithUser(ctx context.Context, user *models.User) context.Context {
-	return context.WithValue(ctx, UserContextKey, user)
 }

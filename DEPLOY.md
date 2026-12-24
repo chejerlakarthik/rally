@@ -56,12 +56,10 @@ columns that did not exist, and every preview wrote to real data.
 ### What closing a PR tears down
 
 `preview-cleanup.yml` deletes the Neon branch, removes the Cloud Run revision
-tag, and deletes the Firebase Hosting preview channel. Its last step then
-re-checks the tag and the channel and fails if either survives: every step
-before it tolerates "already gone", so without that check the job would report
-success whether or not anything was actually removed. That is how the missing
-Hosting step went unnoticed — merged PRs kept serving a public preview until the
-7-day `expires` on the deploy caught up with them.
+tag, and deletes the Firebase Hosting preview channel. It verifies the branch,
+tag, and channel are gone and checks private worker cleanup. A failed lookup
+fails verification. The manual Hosting sweep defaults to a dry run and selects
+channels only after confirming that their PRs are closed or merged.
 
 Two things outlive it, and are handled by `infra-retention.yml` rather than at
 PR-close time:
@@ -114,6 +112,13 @@ check the production `DATABASE_URL`: it reads
 
 ---
 
+## Terraform bootstrap
+
+The [Terraform configuration](infrastructure/) and [example inputs](infrastructure/terraform.tfvars.example)
+bootstrap a fresh environment. The example matches the Rally repository and deploy workflow names.
+Set the project and site IDs for the environment you are provisioning. For an existing environment,
+use the deployment workflows and verify the state and resource identities before applying Terraform.
+
 ## Step 1: Create Google Cloud Project
 
 ```bash
@@ -150,7 +155,6 @@ gcloud run deploy rally-api \
   --min-instances 0 \
   --allow-unauthenticated \
   --update-env-vars "GIN_MODE=release" \
-  --update-env-vars "TIMEZONE=Australia/Sydney" \
   --update-env-vars "OTEL_ENABLED=false" \
   --remove-env-vars "OTEL_SERVICE_NAME,OTEL_RESOURCE_ATTRIBUTES,OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_TIMEOUT,OTEL_METRIC_EXPORT_INTERVAL" \
   --remove-secrets "OTEL_EXPORTER_OTLP_HEADERS"
@@ -333,24 +337,22 @@ Ensure your Neon database allows connections from Cloud Run (it should by defaul
 gcloud builds list --limit=5
 gcloud builds log BUILD_ID
 ```
-## Push notifications (issue #49)
+## Push notifications
 
-Production sets `FIREBASE_PROJECT_ID`, while the old notification service only
-initialized FCM when `FIREBASE_CREDENTIALS` contained a private key. Production
-logs confirmed `Firebase credentials not configured, push notifications disabled`
-with `NOTIFICATIONS_DISABLED=false` on `rally-club-app/rally-club-api`.
-The FCM API was enabled, and the runtime account had the existing Editor role.
-The service now uses Application Default
-Credentials from the Cloud Run runtime account when a Firebase project is set.
-A JSON credentials override remains available for local use.
+When `FIREBASE_PROJECT_ID` is configured, FCM uses Application Default Credentials
+from the Cloud Run runtime account. Local development can supply a JSON credentials
+override through `FIREBASE_CREDENTIALS`.
 
 Before deployment, verify that the Firebase project's `fcm.googleapis.com` API is
 enabled and the **runtime** service account has `cloudmessaging.messages.create`
 (for example through `roles.firebasecloudmessaging.admin`). The GitHub deployer
-identity is not the runtime identity. Keep both notification pause controls in
-place; preview deployments must retain `NOTIFICATIONS_DISABLED=true`. Preview
-may set `NOTIFICATIONS_DISABLED_ALLOW_EMAIL` to the verified admin email so
-one account can test push delivery without contacting other members.
+identity is not the runtime identity. Preview deploys set
+`NOTIFICATIONS_DISABLED=true` for the API and worker. To verify a device as an
+approved admin, open **Profile → Push notifications**, enable the current device,
+and select **Send test notification**. The diagnostic sends only to the signed-in
+admin's enrolled devices, bypassing the deployment and club stops. Automatic
+events remain suppressed. The response reports provider acceptance. Check the
+device itself to confirm receipt.
 
 Frontend builds embed only the public Firebase web configuration in
 `firebase-messaging-sw.js`. The worker initializes on every start, including when
@@ -381,3 +383,22 @@ Explorer and Cloud Run / Cloud Monitoring for operational visibility. See
 [OBSERVABILITY.md](OBSERVABILITY.md) for queries, cost notes, rollout checks and
 rollback guidance. Background reminder timing is an accepted interim tradeoff
 under request-based billing and is tracked in issue #99.
+
+## Private notification worker
+
+The private notification worker runs from the same backend image as the API. Set repository variable `NOTIFICATION_WORKER_ENABLED=true` only after configuring `NOTIFICATION_WORKER_RUNTIME_EMAIL` (existing runtime account with FCM permission) and `NOTIFICATION_SCHEDULER_EMAIL` (dedicated existing scheduler identity). Enable Cloud Scheduler API and give the deploying identity permission to deploy the private service, set that service's invocation IAM and manage scheduler jobs; authorize it to act as the two configured accounts. The scheduler service agent needs the normal OIDC token-minting permission. Do not grant project-wide invocation access.
+
+The deployment script creates `rally-notifications` and updates its existing drain and health jobs in place. Both run every twelve hours on UTC time. The drain starts at 00:00 and 12:00 UTC and the health check follows two minutes after each drain starts. This limits scheduled database access to two windows per day so the Neon free compute quota lasts the month. Push delivery and retries wait for the next drain. The second RSVP reminder is only valid between 60 hours before start and the RSVP deadline (default 50 hours), so a reminder whose window falls between runs is skipped. PRs use independent `rally-notifications-pr-N` services, jobs, audiences and Neon databases, with automatic delivery paused. PR close deletes its scheduler before its worker. Worker deployments never mutate the public API service. Secret environment values go through a mode-600 temporary env file which is removed on exit. The worker does not migrate or expose member/admin/money routes.
+
+The worker verifies Google's signed OIDC token, exact audience and verified scheduler email in addition to private Cloud Run IAM. An unauthenticated or member token cannot invoke it. Custom audiences permit the first deployment to start with a known audience before Cloud Run generates its URL: [Google Cloud custom audience documentation](https://docs.cloud.google.com/run/docs/configuring/custom-audiences).
+
+The API and production deployment require a provisioned worker when delivery is enabled.
+For initial setup, deploy with `NOTIFICATIONS_DISABLED=true`, configure the worker and Scheduler
+identities and IAM, then set `NOTIFICATION_WORKER_ENABLED=true`. Verify the worker and both jobs
+before enabling delivery. Only the private worker scans scheduled reminder stages. The explicit
+migration sets the rollout cutoff and retains it on repeated runs.
+
+The health job returns 503 when durable work is more than five minutes overdue, including
+when FCM initialization fails. Terminal failed, partial, and uncertain delivery outcomes emit
+aggregate error logs even when the drain succeeds. Configure operator alert routing for the
+Scheduler job logs before activating production delivery.
