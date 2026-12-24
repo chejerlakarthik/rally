@@ -480,3 +480,218 @@ func f002WaitForBlocked(t *testing.T, pid, want int, errs <-chan error) {
 		}
 	}
 }
+
+// f002Gate opens a transaction and reports its backend PID. The caller holds
+// locks in it to park a writer between its read and its write.
+func f002Gate(t *testing.T) (*gorm.DB, int) {
+	t.Helper()
+	gate := database.DB.Begin()
+	if gate.Error != nil {
+		t.Fatal(gate.Error)
+	}
+	var pid int
+	if err := gate.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		gate.Rollback()
+		t.Fatal(err)
+	}
+	return gate, pid
+}
+
+// The review interleaving: an invited player signs in for the first time and
+// the claim reads role=player. Before the claim writes, an admin promotes that
+// player and then steps down. A claim that saves the whole row writes
+// role=player back and the club has no approved admin.
+func TestFoundationF002StaleInviteClaimCannotDemoteNewAdmin(t *testing.T) {
+	requireDB(t)
+	us := NewUserService("")
+	a := f002Admin(t, us, "Admin A")
+	b := invite(t, us, "invited-b@example.com", "Invited B")
+
+	// FOR KEY SHARE lets role and nickname writes through but stops the claim's
+	// auth0_id write, so the claim parks after its read.
+	gate, pid := f002Gate(t)
+	defer gate.Rollback()
+	if err := gate.Exec("SELECT id FROM users WHERE id = ? FOR KEY SHARE", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan foundationProfileResult, 1)
+	finished := foundationTrackWriter(t, func() { gate.Rollback() })
+	go func() {
+		defer finished()
+		u, _, err := us.RegisterUser(&Auth0Profile{
+			Sub: "auth0|claimed-b", Email: b.Email, EmailVerified: true, Name: "Google B", Picture: "https://example.com/b.png",
+		})
+		done <- foundationProfileResult{u, err}
+	}()
+	foundationWaitForBlocker(t, pid)
+
+	nickname := "Bee"
+	if _, err := us.UpdateMemberDetails(b.ID, UpdateMemberInput{Nickname: &nickname, Role: rolePtr(models.RoleAdmin)}); err != nil {
+		t.Fatalf("promote B while the claim waits: %v", err)
+	}
+	if _, err := us.UpdateUserRole(a.ID, models.RolePlayer); err != nil {
+		t.Fatalf("demote A after B became admin: %v", err)
+	}
+	if err := gate.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	result := foundationProfileDone(t, done)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+
+	got := f002Reload(t, b.ID)
+	if got.Role != models.RoleAdmin || !got.IsApproved() || got.Nickname != "Bee" {
+		t.Errorf("after claim role=%s status=%s nickname=%q, want admin/approved/Bee", got.Role, got.MembershipStatus, got.Nickname)
+	}
+	if got.Auth0ID != "auth0|claimed-b" || got.Name != "Invited B" || got.ProfilePicture != "https://example.com/b.png" {
+		t.Errorf("claim wrote auth0_id=%q name=%q picture=%q", got.Auth0ID, got.Name, got.ProfilePicture)
+	}
+	if result.user.Role != models.RoleAdmin || result.user.Nickname != "Bee" {
+		t.Errorf("claim returned role=%s nickname=%q, want the current row", result.user.Role, result.user.Nickname)
+	}
+	if admins := f002ApprovedAdmins(t); admins != 1 {
+		t.Fatalf("%d approved admins remain, want 1", admins)
+	}
+}
+
+// A join decision or reinstatement made from a stale read must not replace a
+// newer state. Here the newer state is "approved admin, and the old admin has
+// stepped down", so a stale whole-row write would leave no approved admin.
+func TestFoundationF002StaleStatusDecisionCannotReplaceNewerState(t *testing.T) {
+	cases := []struct {
+		name   string
+		status models.MembershipStatus
+		run    func(us *UserService, id uuid.UUID) (*models.User, error)
+	}{
+		{"approve", models.MembershipPending, func(us *UserService, id uuid.UUID) (*models.User, error) { return us.ApproveJoinRequest(id) }},
+		{"reject", models.MembershipPending, func(us *UserService, id uuid.UUID) (*models.User, error) { return us.RejectJoinRequest(id) }},
+		{"reinstate", models.MembershipRemoved, func(us *UserService, id uuid.UUID) (*models.User, error) { return us.ReinstateMember(id) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDB(t)
+			us := NewUserService("")
+			a := f002Admin(t, us, "Admin A")
+			member := invite(t, us, "member@example.com", "Member")
+			if err := database.DB.Model(&models.User{}).Where("id = ?", member.ID).Updates(map[string]interface{}{
+				"role": models.RolePending, "membership_status": tc.status,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// The newer state is written but not yet committed, so the decision
+			// reads the old row and then waits behind this row lock.
+			gate, pid := f002Gate(t)
+			defer gate.Rollback()
+			if err := gate.Model(&models.User{}).Where("id = ?", member.ID).Updates(map[string]interface{}{
+				"role": models.RoleAdmin, "membership_status": models.MembershipApproved, "nickname": "Newer",
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := gate.Model(&models.User{}).Where("id = ?", a.ID).Update("role", models.RolePlayer).Error; err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan foundationProfileResult, 1)
+			finished := foundationTrackWriter(t, func() { gate.Rollback() })
+			go func() {
+				defer finished()
+				u, err := tc.run(us, member.ID)
+				done <- foundationProfileResult{u, err}
+			}()
+			foundationWaitForBlocker(t, pid)
+			if err := gate.Commit().Error; err != nil {
+				t.Fatal(err)
+			}
+			if result := foundationProfileDone(t, done); result.err == nil {
+				t.Error("stale decision was accepted")
+			}
+			got := f002Reload(t, member.ID)
+			if got.Role != models.RoleAdmin || !got.IsApproved() || got.Nickname != "Newer" {
+				t.Errorf("row is role=%s status=%s nickname=%q, want admin/approved/Newer", got.Role, got.MembershipStatus, got.Nickname)
+			}
+			if admins := f002ApprovedAdmins(t); admins != 1 {
+				t.Fatalf("%d approved admins remain, want 1", admins)
+			}
+		})
+	}
+}
+
+// A decision that is still valid writes only its own columns: a nickname saved
+// between its read and its write is kept.
+func TestFoundationF002StatusDecisionKeepsConcurrentNickname(t *testing.T) {
+	cases := []struct {
+		name       string
+		from, want models.MembershipStatus
+		wantRole   models.UserRole
+		run        func(us *UserService, id uuid.UUID) (*models.User, error)
+	}{
+		{"approve", models.MembershipPending, models.MembershipApproved, models.RolePlayer,
+			func(us *UserService, id uuid.UUID) (*models.User, error) { return us.ApproveJoinRequest(id) }},
+		{"reject", models.MembershipPending, models.MembershipRejected, models.RolePending,
+			func(us *UserService, id uuid.UUID) (*models.User, error) { return us.RejectJoinRequest(id) }},
+		{"reinstate", models.MembershipRemoved, models.MembershipApproved, models.RolePlayer,
+			func(us *UserService, id uuid.UUID) (*models.User, error) { return us.ReinstateMember(id) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDB(t)
+			us := NewUserService("")
+			member := newUser(t, "joiner")
+			if err := database.DB.Model(&models.User{}).Where("id = ?", member.ID).Updates(map[string]interface{}{
+				"role": models.RolePending, "membership_status": tc.from,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			gate, pid := f002Gate(t)
+			defer gate.Rollback()
+			if err := gate.Model(&models.User{}).Where("id = ?", member.ID).Update("nickname", "Nicky").Error; err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan foundationProfileResult, 1)
+			finished := foundationTrackWriter(t, func() { gate.Rollback() })
+			go func() {
+				defer finished()
+				u, err := tc.run(us, member.ID)
+				done <- foundationProfileResult{u, err}
+			}()
+			foundationWaitForBlocker(t, pid)
+			if err := gate.Commit().Error; err != nil {
+				t.Fatal(err)
+			}
+			result := foundationProfileDone(t, done)
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			got := f002Reload(t, member.ID)
+			if got.Nickname != "Nicky" || got.MembershipStatus != tc.want || got.Role != tc.wantRole {
+				t.Errorf("row is nickname=%q status=%s role=%s, want Nicky/%s/%s", got.Nickname, got.MembershipStatus, got.Role, tc.want, tc.wantRole)
+			}
+			if result.user.Nickname != "Nicky" || result.user.MembershipStatus != tc.want {
+				t.Errorf("returned nickname=%q status=%s", result.user.Nickname, result.user.MembershipStatus)
+			}
+			if tc.want == models.MembershipApproved {
+				foundationAccountName(t, member.ID, "Nicky")
+			}
+		})
+	}
+}
+
+// Two sign-ins claiming one invite: the second must not take over the row.
+func TestFoundationF002SecondInviteClaimIsRefused(t *testing.T) {
+	requireDB(t)
+	us := NewUserService("")
+	member := invite(t, us, "twice@example.com", "Twice")
+	stale := *member
+
+	if _, _, err := us.RegisterUser(&Auth0Profile{Sub: "auth0|first", Email: member.Email, EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := us.adoptInvite(&stale, &Auth0Profile{Sub: "auth0|second", Email: member.Email, EmailVerified: true}); !errors.Is(err, ErrEmailAlreadyLinked) {
+		t.Fatalf("err=%v, want ErrEmailAlreadyLinked", err)
+	}
+	if got := f002Reload(t, member.ID); got.Auth0ID != "auth0|first" {
+		t.Fatalf("auth0_id=%q, want the first claim", got.Auth0ID)
+	}
+}

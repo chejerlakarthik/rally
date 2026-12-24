@@ -143,31 +143,65 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 		return nil, ErrInviteEmailNotVerified
 	}
 
-	existing.Auth0ID = profile.Sub
+	// The claim owns the subject, and the name and picture only where the admin
+	// left them empty. It writes role and status only in the ADMIN_EMAIL
+	// bootstrap, which sets them on purpose. Everything else on the row may have
+	// changed since `existing` was read and must not be written back.
+	fields := map[string]interface{}{"auth0_id": profile.Sub}
 	if existing.Name == "" {
-		existing.Name = profile.Name
+		fields["name"] = profile.Name
 	}
 	if existing.ProfilePicture == "" {
-		existing.ProfilePicture = profile.Picture
+		fields["profile_picture"] = profile.Picture
 	}
-	existing.UpdatedAt = time.Now()
-
 	if s.adminEmail != "" && existing.Email == NormalizeEmail(s.adminEmail) {
-		existing.Role = models.RoleAdmin
-		existing.MembershipStatus = models.MembershipApproved
+		fields["role"] = models.RoleAdmin
+		fields["membership_status"] = models.MembershipApproved
 	}
 
-	if err := database.DB.Save(existing).Error; err != nil {
+	// Matching the placeholder that was read makes the claim atomic: a second
+	// sign-in that raced this one finds the row already bound.
+	user, err := s.writeMemberColumns(existing.ID, fields, "auth0_id = ?", existing.Auth0ID)
+	if err != nil {
 		return nil, err
 	}
+	if user == nil {
+		return nil, ErrEmailAlreadyLinked
+	}
 
-	if existing.IsApproved() {
-		if _, err := NewLedgerService().EnsurePlayerAccount(existing.ID, existing.DisplayName()); err != nil {
+	if user.IsApproved() {
+		if _, err := NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
 			return nil, err
 		}
 	}
 
-	return existing, nil
+	return user, nil
+}
+
+// writeMemberColumns updates only the given columns of one user, and only while
+// the row still matches the condition the caller's decision was based on. It
+// returns the row as stored afterwards, or nil when the condition no longer
+// held and nothing was written.
+//
+// This is for status paths that can never take an approved admin away: the
+// condition excludes an approved member, or the write only binds an identity.
+// It is one statement with no other lock held, so it needs no place in the
+// lock order. A path that can demote or remove an approved admin must use the
+// admin roster guard instead (see lockAdminRoster).
+func (s *UserService) writeMemberColumns(userID uuid.UUID, fields map[string]interface{}, condition string, args ...interface{}) (*models.User, error) {
+	fields["updated_at"] = time.Now()
+	result := database.DB.Model(&models.User{}).Where("id = ?", userID).Where(condition, args...).Updates(fields)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, nil
+	}
+	var user models.User
+	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
 }
 
 // FindByEmail looks a user up by address, case-insensitively, returning
@@ -290,21 +324,26 @@ func (s *UserService) ApproveJoinRequest(userID uuid.UUID) (*models.User, error)
 		return nil, errors.New("user is not pending approval")
 	}
 
-	user.MembershipStatus = models.MembershipApproved
-	user.Role = models.RolePlayer
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
+	// Still-pending is rechecked in the write itself, so a decision made from a
+	// stale read cannot replace a newer status or role.
+	approved, err := s.writeMemberColumns(user.ID, map[string]interface{}{
+		"membership_status": models.MembershipApproved,
+		"role":              models.RolePlayer,
+	}, "membership_status = ?", models.MembershipPending)
+	if err != nil {
 		return nil, err
+	}
+	if approved == nil {
+		return nil, errors.New("user is not pending approval")
 	}
 
 	// A member without a ledger account cannot be topped up or charged. Creating
 	// it here means that never has to be checked for at the point of use.
-	if _, err := NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
+	if _, err := NewLedgerService().EnsurePlayerAccount(approved.ID, approved.DisplayName()); err != nil {
 		return nil, err
 	}
 
-	return &user, nil
+	return approved, nil
 }
 
 // RejectJoinRequest rejects a user's membership request
@@ -318,14 +357,19 @@ func (s *UserService) RejectJoinRequest(userID uuid.UUID) (*models.User, error) 
 		return nil, errors.New("user is not pending approval")
 	}
 
-	user.MembershipStatus = models.MembershipRejected
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
+	// Only a still-pending row can be rejected, so this can never take approved
+	// membership away from an admin.
+	rejected, err := s.writeMemberColumns(user.ID, map[string]interface{}{
+		"membership_status": models.MembershipRejected,
+	}, "membership_status = ?", models.MembershipPending)
+	if err != nil {
 		return nil, err
 	}
+	if rejected == nil {
+		return nil, errors.New("user is not pending approval")
+	}
 
-	return &user, nil
+	return rejected, nil
 }
 
 // UpdateUserRole changes only a member's role (PUT /admin/users/:id/role).
@@ -646,18 +690,22 @@ func (s *UserService) ReinstateMember(userID uuid.UUID) (*models.User, error) {
 		return nil, errors.New("member has not been removed")
 	}
 
-	user.MembershipStatus = models.MembershipApproved
-	user.Role = models.RolePlayer
-	user.UpdatedAt = time.Now()
-	if err := database.DB.Save(user).Error; err != nil {
+	reinstated, err := s.writeMemberColumns(user.ID, map[string]interface{}{
+		"membership_status": models.MembershipApproved,
+		"role":              models.RolePlayer,
+	}, "membership_status = ?", models.MembershipRemoved)
+	if err != nil {
+		return nil, err
+	}
+	if reinstated == nil {
+		return nil, errors.New("member has not been removed")
+	}
+
+	if _, err := NewLedgerService().EnsurePlayerAccount(reinstated.ID, reinstated.DisplayName()); err != nil {
 		return nil, err
 	}
 
-	if _, err := NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
-		return nil, err
-	}
-
-	return user, nil
+	return reinstated, nil
 }
 
 // ListAllMembers returns every user row, newest membership decisions last.
