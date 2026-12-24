@@ -331,6 +331,49 @@ Ensure `FRONTEND_URL` env var in Cloud Run matches your Firebase Hosting URL exa
 ### Database Connection
 Ensure your Neon database allows connections from Cloud Run (it should by default).
 
+### Recover a club with no admin
+
+The API refuses any role change or removal that would leave no approved admin
+(`role = 'admin'` and `membership_status = 'approved'`). If a club still ends
+up with none, for example after a manual database edit or a restore, nobody can
+open the admin tools and an operator must repair it directly.
+
+`ADMIN_EMAIL` does not help here. It promotes that address only on its first
+sign-in or when it claims an invite. It never changes a member who has already
+signed in.
+
+1. Confirm the state. This must return 0:
+
+   ```sql
+   SELECT count(*) FROM users
+   WHERE role = 'admin' AND membership_status = 'approved';
+   ```
+
+2. Choose an approved member the club trusts, then promote that one row with
+   `psql "$DATABASE_URL"`. The advisory lock is the same one the API takes for
+   role changes, so the repair cannot race a live request:
+
+   ```sql
+   BEGIN;
+   SELECT pg_advisory_xact_lock(724359682);
+   UPDATE users SET role = 'admin', updated_at = now()
+   WHERE lower(email) = lower('member@example.com')
+     AND membership_status = 'approved'
+   RETURNING id, email, role, membership_status;
+   COMMIT;
+   ```
+
+   The `UPDATE` must return exactly one row. If it returns none, `ROLLBACK`
+   and check the address and that the member is approved. Do not promote a
+   pending, rejected or removed member: the API ignores an admin role without
+   approved membership.
+
+3. Ask that member to reload the app and open `/admin/members`. They can then
+   promote other admins in the normal way. No deploy or restart is needed.
+
+Record who was promoted and why. This is the only supported manual write to
+`users`.
+
 ### Build Failures
 ```bash
 # View Cloud Build logs

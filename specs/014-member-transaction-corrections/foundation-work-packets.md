@@ -63,7 +63,7 @@ numbers. This planning PR contains no application implementation.
 ## Execution checklist and dependencies
 
 - [x] F001 Prevent profile refreshes from restoring stale role/status in backend/internal/services/user_service.go and user_service_test.go.
-- [ ] F002 Serialize last-admin and membership transitions in backend/internal/services/user_service.go and user_service_test.go.
+- [ ] F002 Serialize last-admin and membership transitions in backend/internal/services/user_service.go and user_service_test.go. Partly delivered by KAR-12: see the [status note](#f002).
 - [ ] F003 Freeze the target member before normal RSVP creation/update in backend/internal/services/rsvp_service.go and rsvp_service_test.go.
 - [ ] F004 Extract caller-transaction RSVP deletion/promotion effects in backend/internal/services/rsvp_service.go and rsvp_service_test.go.
 - [ ] F005 Freeze initial-settlement membership before session locks in backend/internal/services/settlement_service.go and settlement_service_test.go.
@@ -175,6 +175,21 @@ invite-claim-versus-existing-settlement regression on PostgreSQL 16, before F005
 covering the auth0_id lock upgrade and retained account identity. No RSVP atomicity
 refactor yet.
 **Check:** F002 service tests plus existing registration/invitation/membership tests.
+
+**Status (KAR-12, 2026-12-24): partly delivered.** Done: advisory guard
+724359682 (`lockAdminRoster`) taken after table intent and before the user lock by
+UpdateUserRole, UpdateMemberDetails role edits and RemoveMember; both role routes
+share `roleChange` (last-admin guard, approved-only promotion) inside
+`changeMemberFields`; the admin count runs through the transaction; role and removal
+writes update only their own columns. Tests: `TestFoundationF002...` in
+backend/internal/services/admin_roster_guard_test.go and
+backend/internal/handlers/last_admin_test.go. Operator recovery is in DEPLOY.md,
+"Recover a club with no admin".
+Still open: ApproveJoinRequest, RejectJoinRequest, ReinstateMember and adoptInvite
+still read without a row lock and Save the whole row, so a stale join decision or
+invite claim can still restore an old role or status; their account creation is not
+in the caller transaction; the invite-claim-versus-settlement regression is not
+written. RemoveMember's balance read and RSVP release remain F006.
 
 <a id="f003"></a>
 ## F003 — Normal RSVP target membership lock
