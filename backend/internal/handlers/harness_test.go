@@ -60,6 +60,8 @@ func newHarness(t *testing.T) *harness {
 	authHandler := NewAuthHandler(userService, services.NewAuth0Service(""))
 
 	r := gin.New()
+	// Mirrors newEngine in cmd/server, where NoStore is the first middleware.
+	r.Use(middleware.NoStore())
 	r.Use(gin.Recovery())
 
 	// Stands in for AuthMiddleware: puts the current user on the context.
@@ -152,9 +154,10 @@ func (h *harness) as(user *models.User) *harness {
 }
 
 type response struct {
-	t    *testing.T
-	Code int
-	Body []byte
+	t      *testing.T
+	Code   int
+	Body   []byte
+	Header http.Header
 }
 
 func (h *harness) request(method, path string, body any) *response {
@@ -180,7 +183,7 @@ func (h *harness) request(method, path string, body any) *response {
 	w := httptest.NewRecorder()
 	h.router.ServeHTTP(w, req)
 
-	return &response{t: h.t, Code: w.Code, Body: w.Body.Bytes()}
+	return &response{t: h.t, Code: w.Code, Body: w.Body.Bytes(), Header: w.Header()}
 }
 
 func (h *harness) get(path string) *response { return h.request(http.MethodGet, path, nil) }

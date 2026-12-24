@@ -145,6 +145,11 @@ simultaneous settle attempts produce exactly one settlement.
 3. `middleware.RequireApproved()` — checks `membership_status = approved`
 4. `middleware.RequireAdmin()` — checks `role = admin`
 
+`middleware.NoStore` runs before all of these, first on the engine. It sets
+`Cache-Control: no-store` on every response, including aborts, panics and unknown paths.
+A route that may be cached must replace the header itself and be listed in
+`cacheableAPIRoutes` (`no_store_route_table_test.go`).
+
 **Route group nesting:**
 ```
 /api                        → public (club info, OpenAPI docs)
