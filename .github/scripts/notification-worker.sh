@@ -10,6 +10,11 @@ action="${1:-deploy}"
 if [[ "$action" == "cleanup" && "$NOTIFICATION_WORKER_SERVICE" != *-pr-* ]]; then
   echo "Cleanup requires a preview worker name" >&2; exit 1
 fi
+# absent reports whether a failed describe said the resource does not exist.
+# gcloud words this per command: Cloud Run says "Cannot find service [name]",
+# Scheduler says "NOT_FOUND". Any other failure (permissions, network) is not
+# absence, so cleanup must not claim success on it.
+absent() { grep -qE 'NOT_FOUND|Cannot find service' "$1"; }
 if [[ "$action" == "cleanup" ]]; then
   # When never opted in, do not require Scheduler API/IAM. Detect an existing
   # worker anyway so disabling the feature flag cannot strand provisioned jobs.
@@ -17,14 +22,14 @@ if [[ "$action" == "cleanup" ]]; then
     diagnostic=$(mktemp)
     if gcloud run services describe "$NOTIFICATION_WORKER_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" >/dev/null 2>"$diagnostic"; then
       rm -f "$diagnostic"
-    elif grep -q 'NOT_FOUND' "$diagnostic"; then
+    elif absent "$diagnostic"; then
       rm -f "$diagnostic"; exit 0
     else
       cat "$diagnostic" >&2; rm -f "$diagnostic"; exit 1
     fi
   fi
-  # Closed previews may never have opted into worker creation. Treat only
-  # NOT_FOUND as absent; permissions/network failures must not claim success.
+  # Closed previews may never have opted into worker creation. Treat only a
+  # missing resource as absent; permissions/network failures must not claim success.
   for resource in scheduler health run; do
     current_job="$worker_job"
     [[ "$resource" != "health" ]] || current_job="${NOTIFICATION_WORKER_SERVICE}-health"
@@ -32,11 +37,11 @@ if [[ "$action" == "cleanup" ]]; then
     if [[ "$resource" != "run" ]]; then
       if gcloud scheduler jobs describe "$current_job" --project="$GCP_PROJECT_ID" --location="$GCP_REGION" > /dev/null 2>"$diagnostic"; then
         gcloud scheduler jobs delete "$current_job" --project="$GCP_PROJECT_ID" --location="$GCP_REGION" --quiet
-      elif ! grep -q 'NOT_FOUND' "$diagnostic"; then cat "$diagnostic" >&2; rm -f "$diagnostic"; exit 1; fi
+      elif ! absent "$diagnostic"; then cat "$diagnostic" >&2; rm -f "$diagnostic"; exit 1; fi
     else
       if gcloud run services describe "$NOTIFICATION_WORKER_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" > /dev/null 2>"$diagnostic"; then
         gcloud run services delete "$NOTIFICATION_WORKER_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" --quiet
-      elif ! grep -q 'NOT_FOUND' "$diagnostic"; then cat "$diagnostic" >&2; rm -f "$diagnostic"; exit 1; fi
+      elif ! absent "$diagnostic"; then cat "$diagnostic" >&2; rm -f "$diagnostic"; exit 1; fi
     fi
     rm -f "$diagnostic"
   done
