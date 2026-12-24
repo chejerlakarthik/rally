@@ -57,25 +57,30 @@ const (
 )
 
 // jwksCache holds the identity provider's signing keys for the process. It is
-// safe for concurrent use: the mutex guards every field below it, and at most
-// one fetch runs at a time. Requests that need a fetch while one is in flight
-// wait for that fetch and share its result.
+// safe for concurrent use: the mutex guards every field below it, and a field
+// is only read into a local variable while the mutex is held. At most one fetch
+// runs at a time, on its own goroutine, which always ends within fetchTimeout.
+//
+// A request waits for a fetch only when the cache cannot answer it: there is no
+// usable key set, or the set does not hold the token's key ID. A request whose
+// key is in a usable set gets that set at once, even when a refresh is due or
+// in flight, so a slow provider does not slow down valid requests.
 //
 // The cache holds one key set, for the one Auth0 tenant the server is
 // configured with.
 type jwksCache struct {
-	mu          sync.Mutex
-	keys        *JWKS     // last key set fetched successfully, nil until then
-	fetchedAt   time.Time // when keys was fetched
-	lastAttempt time.Time // when the last fetch finished, whatever its result
-	lastFailed  bool      // whether the last fetch failed
-	lastErr     error     // why it failed
-	inflight    *jwksFetch
+	mu        sync.Mutex
+	keys      *JWKS     // last key set fetched successfully, nil until then
+	fetchedAt time.Time // when keys was fetched
+	failedAt  time.Time // when the last fetch failed
+	lastErr   error     // why it failed, nil if the last fetch succeeded
+	inflight  *jwksFetch
 
 	// Seams for tests. They are set before first use and not changed after.
 	now          func() time.Time
 	client       *http.Client
 	fetchTimeout time.Duration
+	onWait       func() // called, with mu held, when a request starts to wait for a fetch
 }
 
 // jwksFetch is one fetch in flight. done is closed when it ends, and keys and
@@ -97,74 +102,91 @@ func newJWKSCache() *jwksCache {
 // auth0Keys is the key cache that ValidateToken uses.
 var auth0Keys = newJWKSCache()
 
-// keySet returns the key set to verify a token that names key ID kid. It
-// fetches the set when there is none, when it is older than jwksTTL, or when it
-// does not hold kid and jwksUnknownKidInterval has passed since the last fetch.
-// The returned set is not guaranteed to hold kid: the caller rejects the token
-// if it does not.
+// keySet returns the key set to verify a token that names key ID kid. The
+// returned set is not guaranteed to hold kid: the caller rejects the token if
+// it does not. A stored set is never modified, so callers may read the returned
+// set without a lock.
 //
-// If the fetch fails, keySet returns the previous set while it is younger than
-// jwksMaxStale, and an error otherwise. The returned set is never modified
-// after it is stored, so callers may read it without a lock.
+// A refresh starts when there is no set, when the set is older than jwksTTL, or
+// when the set does not hold kid and jwksUnknownKidInterval has passed since
+// its fetch. No refresh starts within jwksFailureBackoff of a failed one.
+//
+// When the fetch fails, the previous set is still returned while it is younger
+// than jwksMaxStale. After that, or with no previous set, keySet returns an
+// error.
 func (c *jwksCache) keySet(domain, kid string) (*JWKS, error) {
 	c.mu.Lock()
 
 	now := c.now()
-	fresh := c.keys != nil && now.Sub(c.fetchedAt) < jwksTTL
-	sinceAttempt := now.Sub(c.lastAttempt)
+	keys, _ := c.staleOrError(now, nil) // nil if there is no usable set
+	fresh := keys != nil && now.Sub(c.fetchedAt) < jwksTTL
+	known := keys != nil && hasKey(keys, kid)
 
 	switch {
-	case fresh && hasKey(c.keys, kid):
+	case fresh && known:
 		c.mu.Unlock()
-		return c.keys, nil
-	case fresh && sinceAttempt < jwksUnknownKidInterval:
-		// Unknown key ID, but the set was fetched or retried too recently.
+		return keys, nil
+	case fresh && now.Sub(c.fetchedAt) < jwksUnknownKidInterval:
+		// Unknown key ID, but the set was fetched too recently to be out of date.
 		c.mu.Unlock()
-		return c.keys, nil
+		return keys, nil
 	case domain == "":
 		c.mu.Unlock()
 		return nil, errors.New("AUTH0_DOMAIN is not configured")
-	case c.lastFailed && sinceAttempt < jwksFailureBackoff:
-		keys, err := c.staleOrError(now, c.lastErr)
+	case c.inflight == nil && c.lastErr != nil && now.Sub(c.failedAt) < jwksFailureBackoff:
+		err := c.lastErr
 		c.mu.Unlock()
-		return keys, err
+		if keys != nil {
+			return keys, nil
+		}
+		return nil, err
 	}
 
 	call := c.inflight
-	if call != nil {
-		c.mu.Unlock()
-		<-call.done
-		return call.keys, call.err
+	if call == nil {
+		call = &jwksFetch{done: make(chan struct{})}
+		c.inflight = call
+		go c.run(call, domain)
 	}
 
-	call = &jwksFetch{done: make(chan struct{})}
-	c.inflight = call
+	if known {
+		// The refresh continues without this request.
+		c.mu.Unlock()
+		return keys, nil
+	}
+
+	if c.onWait != nil {
+		c.onWait()
+	}
 	c.mu.Unlock()
 
-	c.run(call, domain)
+	<-call.done
 	return call.keys, call.err
 }
 
 // run performs the fetch for call and publishes its result to the cache and to
-// every request that waits on call. The fetch is not tied to the request that
-// started it, so that request going away cannot fail the others. fetchTimeout
-// bounds it instead.
+// every request that waits on call. It runs on its own goroutine, so it is not
+// tied to the request that started it: that request going away cannot fail the
+// others. fetchTimeout bounds it instead.
 func (c *jwksCache) run(call *jwksFetch, domain string) {
 	fetched, err := (*JWKS)(nil), errors.New("JWKS fetch did not complete")
 
-	// Deferred so that it also runs if the fetch panics: the waiters are then
-	// released and the next request can start a new fetch.
+	// Deferred so that it also runs if the fetch panics: the panic becomes a
+	// failed fetch, the waiters are released, and a later request can retry.
 	defer func() {
+		if r := recover(); r != nil {
+			fetched, err = nil, fmt.Errorf("JWKS fetch panicked: %v", r)
+		}
+
 		c.mu.Lock()
 		now := c.now()
-		c.lastAttempt = now
-		c.lastFailed = err != nil
-		c.lastErr = err
 		if err == nil {
 			c.keys, c.fetchedAt = fetched, now
+			c.lastErr = nil
 			call.keys = fetched
 		} else {
 			log.Printf("JWKS refresh failed: %v", err)
+			c.failedAt, c.lastErr = now, err
 			call.keys, call.err = c.staleOrError(now, err)
 		}
 		c.inflight = nil

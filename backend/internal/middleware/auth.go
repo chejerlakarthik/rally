@@ -69,7 +69,7 @@ func ValidateToken(config Auth0Config, tokenString string) (jwt.MapClaims, error
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return cert, nil
-	}, jwt.WithAudience(config.Audience), jwt.WithIssuer(fmt.Sprintf("https://%s/", config.Domain)))
+	}, jwt.WithAudience(config.Audience), jwt.WithIssuer(fmt.Sprintf("https://%s/", config.Domain)), jwt.WithExpirationRequired())
 
 	if err != nil || !token.Valid {
 		return nil, errors.New("Invalid token")

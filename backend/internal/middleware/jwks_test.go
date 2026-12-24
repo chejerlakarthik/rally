@@ -68,7 +68,10 @@ func newFakeProvider(t *testing.T, handler http.HandlerFunc) *fakeProvider {
 	}))
 	t.Cleanup(srv.Close)
 	// Registered after srv.Close, so it runs first and lets a hung handler return.
-	t.Cleanup(func() { close(p.stop) })
+	t.Cleanup(func() {
+		close(p.stop)
+		p.settle()
+	})
 
 	target, err := url.Parse(srv.URL)
 	if err != nil {
@@ -98,6 +101,51 @@ func (p *fakeProvider) serve(handler http.HandlerFunc) {
 }
 
 func (p *fakeProvider) fetches() int { return int(p.hits.Load()) }
+
+// settle returns when the cache has no fetch in flight. The cache refreshes on
+// its own goroutine, so a test calls this before it counts fetches or ends.
+func (p *fakeProvider) settle() {
+	for {
+		p.cache.mu.Lock()
+		call := p.cache.inflight
+		p.cache.mu.Unlock()
+		if call == nil {
+			return
+		}
+		<-call.done
+	}
+}
+
+// gate makes the provider hold every answer until the returned release
+// function is called. entered receives one value for each request that arrives.
+func (p *fakeProvider) gate(answer http.HandlerFunc) (entered <-chan struct{}, release func()) {
+	arrivals := make(chan struct{}, 64)
+	open := make(chan struct{})
+	p.serve(func(w http.ResponseWriter, r *http.Request) {
+		arrivals <- struct{}{}
+		select {
+		case <-open:
+		case <-p.stop:
+		}
+		answer(w, r)
+	})
+	var once sync.Once
+	return arrivals, func() { once.Do(func() { close(open) }) }
+}
+
+// expectWaiters returns a WaitGroup that is done when n requests wait for a
+// fetch, so a test can release the provider only when they all overlap it.
+func (p *fakeProvider) expectWaiters(n int) *sync.WaitGroup {
+	var waiting sync.WaitGroup
+	waiting.Add(n)
+	seen := 0
+	p.cache.onWait = func() {
+		if seen++; seen <= n {
+			waiting.Done()
+		}
+	}
+	return &waiting
+}
 
 // publish answers with the key set that holds all the given keys.
 func publish(keys ...*signingKey) http.HandlerFunc {
@@ -167,6 +215,7 @@ func requireAllValid(t *testing.T, errs []error) {
 
 func requireFetches(t *testing.T, p *fakeProvider, want int) {
 	t.Helper()
+	p.settle()
 	if got := p.fetches(); got != want {
 		t.Fatalf("expected %d JWKS fetches, got %d", want, got)
 	}
@@ -182,37 +231,138 @@ func TestNewJWKSCache_BoundsTheFetch(t *testing.T) {
 func TestKeyCache_ConcurrentColdRequestsFetchOnce(t *testing.T) {
 	const n = 32
 	key := newSigningKey(t, testKeyID)
-
-	// The provider holds its first answer until every request is in flight, so
-	// the requests really do overlap the fetch.
-	release := make(chan struct{})
 	p := newFakeProvider(t, nil)
-	p.serve(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-p.stop:
-		}
-		publish(key)(w, r)
-	})
+
+	// The provider holds its answer until all n requests wait for the one
+	// fetch, so every request overlaps it.
+	_, release := p.gate(publish(key))
+	waiting := p.expectWaiters(n)
 
 	token := key.sign(t, testKeyID, nil)
 	errs := make([]error, n)
-	var started, finished sync.WaitGroup
+	var finished sync.WaitGroup
 	for i := 0; i < n; i++ {
-		started.Add(1)
 		finished.Add(1)
 		go func(i int) {
 			defer finished.Done()
-			started.Done()
 			_, errs[i] = ValidateToken(testConfig(), token)
 		}(i)
 	}
-	started.Wait()
-	close(release)
+	waiting.Wait()
+	if got := p.fetches(); got > 1 {
+		t.Fatalf("expected one fetch in flight for %d waiting requests, got %d", n, got)
+	}
+	release()
 	finished.Wait()
 
 	requireAllValid(t, errs)
 	requireFetches(t, p, 1)
+}
+
+// inTime fails the test if fn does not return. It guards against a hang: the
+// tests that use it prove promptness by the provider's gate, which stays shut
+// while fn runs, and not by the clock.
+func inTime(t *testing.T, what string, fn func()) {
+	t.Helper()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return while the provider was hanging", what)
+	}
+}
+
+func TestKeyCache_ExpiredCacheDoesNotBlockKnownKeysOnAHangingProvider(t *testing.T) {
+	key := newSigningKey(t, testKeyID)
+	p := newFakeProvider(t, publish(key))
+	token := key.sign(t, testKeyID, nil)
+
+	requireAllValid(t, validateAll(1, token))
+	requireFetches(t, p, 1)
+
+	// The cache expires and the provider stops answering. The gate stays shut
+	// until the end of the test, so a request that returns did not wait for it.
+	entered, release := p.gate(publish(key))
+	defer release()
+	p.clock.Advance(jwksTTL + time.Minute)
+
+	inTime(t, "32 requests with a cached key", func() {
+		requireAllValid(t, validateAll(32, token))
+	})
+
+	// Exactly one refresh is in flight, and more requests do not start another.
+	<-entered
+	inTime(t, "32 more requests with a cached key", func() {
+		requireAllValid(t, validateAll(32, token))
+	})
+	if got := p.fetches(); got != 2 {
+		t.Fatalf("expected one refresh in flight (2 fetches in total), got %d", got)
+	}
+
+	// A junk token cannot make the valid requests wait either: it waits for the
+	// refresh alone.
+	junk := newSigningKey(t, "attacker").sign(t, "no-such-kid", nil)
+	waiting := p.expectWaiters(1)
+	junkDone := make(chan error, 1)
+	go func() {
+		_, err := ValidateToken(testConfig(), junk)
+		junkDone <- err
+	}()
+	waiting.Wait()
+	inTime(t, "a request with a cached key behind a waiting junk token", func() {
+		requireAllValid(t, validateAll(8, token))
+	})
+
+	release()
+	if err := <-junkDone; err == nil || errors.Is(err, errJWKSUnavailable) {
+		t.Fatalf("expected the junk token to be rejected as a bad token, got %v", err)
+	}
+	requireFetches(t, p, 2)
+
+	// The refresh completed: the cache is fresh again.
+	requireAllValid(t, validateAll(8, token))
+	requireFetches(t, p, 2)
+}
+
+func TestKeyCache_RotationDuringExpiredCacheWaitsForTheRefresh(t *testing.T) {
+	oldKey := newSigningKey(t, "key-2025")
+	newKey := newSigningKey(t, "key-2026")
+	p := newFakeProvider(t, publish(oldKey))
+
+	requireAllValid(t, validateAll(1, oldKey.sign(t, "key-2025", nil)))
+
+	_, release := p.gate(publish(oldKey, newKey))
+	defer release()
+	p.clock.Advance(jwksTTL + time.Minute)
+
+	// Tokens from the new key are not in the cached set, so they wait for the
+	// refresh. Tokens from the old key are answered at once.
+	const n = 16
+	waiting := p.expectWaiters(n)
+	rotated := newKey.sign(t, "key-2026", nil)
+	errs := make([]error, n)
+	var finished sync.WaitGroup
+	for i := 0; i < n; i++ {
+		finished.Add(1)
+		go func(i int) {
+			defer finished.Done()
+			_, errs[i] = ValidateToken(testConfig(), rotated)
+		}(i)
+	}
+	waiting.Wait()
+	inTime(t, "requests with the old key", func() {
+		requireAllValid(t, validateAll(8, oldKey.sign(t, "key-2025", nil)))
+	})
+
+	release()
+	finished.Wait()
+	requireAllValid(t, errs)
+	requireFetches(t, p, 2)
 }
 
 func TestKeyCache_ConcurrentRefreshAfterExpiryFetchesOnce(t *testing.T) {
@@ -475,4 +625,79 @@ func TestKeyCache_UnconfiguredDomainDoesNotFetch(t *testing.T) {
 		t.Fatal("expected an error when AUTH0_DOMAIN is not configured")
 	}
 	requireFetches(t, p, 0)
+}
+
+// Requests that hit the fresh cache must not race with a refresh that replaces
+// the key set. The race detector is the assertion here.
+func TestKeyCache_FreshHitsDuringRefreshesDoNotRace(t *testing.T) {
+	key := newSigningKey(t, testKeyID)
+	attacker := newSigningKey(t, "attacker")
+	p := newFakeProvider(t, publish(key))
+	token := key.sign(t, testKeyID, nil)
+
+	requireAllValid(t, validateAll(1, token))
+
+	for round := 0; round < 20; round++ {
+		// Odd rounds allow an unknown-kid refresh, even rounds expire the cache.
+		if round%2 == 1 {
+			p.clock.Advance(jwksUnknownKidInterval)
+		} else {
+			p.clock.Advance(jwksTTL)
+		}
+		unknown := attacker.sign(t, fmt.Sprintf("unknown-%d", round), nil)
+
+		var wg sync.WaitGroup
+		known := make([]error, 24)
+		for i := range known {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				_, known[i] = ValidateToken(testConfig(), token)
+			}(i)
+			if i%6 == 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if _, err := ValidateToken(testConfig(), unknown); err == nil {
+						t.Error("a token with an unknown key ID was accepted")
+					}
+				}()
+			}
+		}
+		wg.Wait()
+		requireAllValid(t, known)
+	}
+}
+
+func TestKeyCache_UnknownKidRefreshRetriesAfterFailureBackoff(t *testing.T) {
+	oldKey := newSigningKey(t, "key-2025")
+	newKey := newSigningKey(t, "key-2026")
+	p := newFakeProvider(t, publish(oldKey))
+	rotated := newKey.sign(t, "key-2026", nil)
+
+	requireAllValid(t, validateAll(1, oldKey.sign(t, "key-2025", nil)))
+	requireFetches(t, p, 1)
+
+	// The provider rotates, but the refresh that the new key ID triggers fails.
+	p.serve(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	p.clock.Advance(jwksUnknownKidInterval)
+	if _, err := ValidateToken(testConfig(), rotated); err == nil {
+		t.Fatal("expected the token to be rejected while its key is not fetched")
+	}
+	requireFetches(t, p, 2)
+
+	// Inside the failure backoff there is no retry.
+	p.serve(publish(oldKey, newKey))
+	p.clock.Advance(jwksFailureBackoff - time.Second)
+	if _, err := ValidateToken(testConfig(), rotated); err == nil {
+		t.Fatal("expected the token to be rejected inside the failure backoff")
+	}
+	requireFetches(t, p, 2)
+
+	// After it, the retry does not wait for the longer unknown-kid interval.
+	p.clock.Advance(time.Second)
+	requireAllValid(t, validateAll(8, rotated))
+	requireFetches(t, p, 3)
 }

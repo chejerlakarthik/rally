@@ -276,6 +276,12 @@ func TestValidateToken_Rejections(t *testing.T) {
 			},
 		},
 		{
+			name: "token carries no expiry",
+			token: func(t *testing.T) string {
+				return key.sign(t, testKeyID, func(c jwt.MapClaims) { delete(c, "exp") })
+			},
+		},
+		{
 			name: "token is not valid yet",
 			token: func(t *testing.T) string {
 				return key.sign(t, testKeyID, func(c jwt.MapClaims) {
