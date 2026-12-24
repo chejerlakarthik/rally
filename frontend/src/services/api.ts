@@ -38,6 +38,11 @@ import type {
   SettlementView,
   PastSession,
   ClubPosition,
+  AmendSeed,
+  AmendRequest,
+  AmendPreview,
+  AmendResult,
+  CorrectionRequest,
 } from '../types';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -481,12 +486,38 @@ class ApiService {
     return response.data;
   }
 
-  // The only way to undo anything. There is no edit or delete endpoint.
-  async reverseTransaction(transactionId: string, description?: string): Promise<Transaction> {
+  // Undo a transaction with its exact inverse. A session settlement is handed
+  // to the settlement reversal path by the server. The reason is required and
+  // the request ID makes a retry return the first result.
+  async reverseTransaction(transactionId: string, body: CorrectionRequest): Promise<Transaction> {
     const response = await this.client.post<Transaction>(
       `/admin/transactions/${transactionId}/reverse`,
-      { description }
+      body
     );
+    return response.data;
+  }
+
+  // --- Amend (spec 018) ---------------------------------------------------
+  //
+  // An amend reverses the current version and posts a replacement in one
+  // step. The form opens from the recorded inputs, previews every change and
+  // confirms with the preview's fingerprint.
+
+  async getAmendSeed(transactionId: string): Promise<AmendSeed> {
+    const response = await this.client.get<AmendSeed>(`/admin/transactions/${transactionId}/amend`);
+    return response.data;
+  }
+
+  async previewAmend(transactionId: string, body: AmendRequest): Promise<AmendPreview> {
+    const response = await this.client.post<AmendPreview>(`/admin/transactions/${transactionId}/amend/preview`, body);
+    return response.data;
+  }
+
+  async amendTransaction(
+    transactionId: string,
+    body: AmendRequest & CorrectionRequest & { expected_fingerprint: string }
+  ): Promise<AmendResult> {
+    const response = await this.client.post<AmendResult>(`/admin/transactions/${transactionId}/amend`, body);
     return response.data;
   }
 
@@ -514,10 +545,10 @@ class ApiService {
     return response.data;
   }
 
-  async reverseSettlement(settlementId: string, description?: string): Promise<Transaction> {
+  async reverseSettlement(settlementId: string, body: CorrectionRequest): Promise<Transaction> {
     const response = await this.client.post<Transaction>(
       `/admin/settlements/${settlementId}/reverse`,
-      { description }
+      body
     );
     return response.data;
   }

@@ -184,7 +184,16 @@ func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 		return
 	}
 
-	txn, err := h.settlementService.ReverseSettlement(settlementID, req.Description, admin.ID)
+	reason := req.Reason
+	if reason == "" {
+		reason = req.Description
+	}
+	reason, err = services.ValidateCorrectionReason(reason)
+	if err != nil {
+		respondLedgerError(c, err)
+		return
+	}
+	txn, err := h.settlementService.ReverseSettlement(settlementID, reason, admin.ID)
 	if err != nil {
 		respondLedgerError(c, err)
 		return

@@ -198,6 +198,18 @@ func sharedExpenseSubmission(in SharedExpenseInput) (json.RawMessage, []uuid.UUI
 }
 
 func (s *SharedExpenseService) plan(db *gorm.DB, in SharedExpenseInput, actor *models.User) (*sharedExpensePlan, error) {
+	return s.planWith(db, in, actor, sharedExpensePlanOptions{})
+}
+
+// sharedExpensePlanOptions relaxes two rules for an amend: members on the
+// original may stay after removal, and the original date may be kept even when
+// it is now more than a year ago.
+type sharedExpensePlanOptions struct {
+	originalMembers map[uuid.UUID]bool
+	originalDate    string
+}
+
+func (s *SharedExpenseService) planWith(db *gorm.DB, in SharedExpenseInput, actor *models.User, opts sharedExpensePlanOptions) (*sharedExpensePlan, error) {
 	if err := requireExpenseAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -219,7 +231,7 @@ func (s *SharedExpenseService) plan(db *gorm.DB, in SharedExpenseInput, actor *m
 	}
 	// Midnight to midnight: the limit must not move with the time of day.
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if day.Before(today.AddDate(0, 0, -maxSharedExpenseAgeDays)) {
+	if day.Before(today.AddDate(0, 0, -maxSharedExpenseAgeDays)) && (opts.originalDate == "" || in.OccurredOn != opts.originalDate) {
 		return nil, ErrNotSettleable("The expense date cannot be more than a year ago.")
 	}
 	occurredAt := day.Add(12 * time.Hour)
@@ -265,11 +277,16 @@ func (s *SharedExpenseService) plan(db *gorm.DB, in SharedExpenseInput, actor *m
 	}
 
 	var users []models.User
-	if err := db.Where("id IN ? AND membership_status = ?", memberIDs, models.MembershipApproved).Find(&users).Error; err != nil {
+	if err := db.Where("id IN ?", memberIDs).Find(&users).Error; err != nil {
 		return nil, err
 	}
 	if len(users) != len(memberIDs) {
 		return nil, ErrNotSettleable("Each participant and the payer must be an approved club member.")
+	}
+	for i := range users {
+		if users[i].MembershipStatus != models.MembershipApproved && !opts.originalMembers[users[i].ID] {
+			return nil, ErrNotSettleable("Each participant and the payer must be an approved club member.")
+		}
 	}
 
 	position, err := s.ledger.Position()
@@ -473,7 +490,7 @@ func (s *SharedExpenseService) queueWithin(tx *gorm.DB, txn *models.Transaction,
 // undone. The original notice may already be in their history, where it cannot
 // be withdrawn, so without this they would still read of a charge that no
 // longer exists.
-func (s *LedgerService) queueSharedExpenseReversalWithin(tx *gorm.DB, original, reversal *models.Transaction) error {
+func (s *LedgerService) queueSharedExpenseReversalWithin(tx *gorm.DB, original, reversal *models.Transaction, reason string) error {
 	queue := s.notifier
 	if queue == nil {
 		queue = &NotificationService{disabled: true}
@@ -502,6 +519,7 @@ func (s *LedgerService) queueSharedExpenseReversalWithin(tx *gorm.DB, original, 
 		if e.AmountCents > 0 {
 			body = fmt.Sprintf("The %s credit for paying %s was reversed. Balance after this correction: %s.", formatCents(e.AmountCents), original.Description, formatCents(balance))
 		}
+		body += reasonSuffix(reason)
 		if warning := BalanceWarning(balance); warning != "" {
 			body += " " + warning
 		}

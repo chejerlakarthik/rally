@@ -11,7 +11,7 @@ import (
 
 // Each band starts a new slot. A fractional final slot carries only its
 // duration's court cost and its proportion of the counted shuttle value.
-func (s *SettlementService) costHours(id uuid.UUID, r rates, input []LineInput, stock money.Stock) (*SettlementPreview, []int64, error) {
+func (s *SettlementService) costHours(id uuid.UUID, r rates, input []LineInput, stock money.Stock, valuer shuttleValuer) (*SettlementPreview, []int64, error) {
 	p := &SettlementPreview{Bands: map[string]*BandView{}}
 	var weights []int
 	var keys []uuid.UUID
@@ -51,7 +51,7 @@ func (s *SettlementService) costHours(id uuid.UUID, r rates, input []LineInput, 
 			return nil, nil, ErrNotSettleable("Enter a shuttle count from 0 to 200.")
 		}
 	}
-	value, after, err := stock.Consume(units)
+	value, after, err := valuer(units)
 	if err != nil {
 		return nil, nil, wrapStockShortfall(err, units, stock.Units)
 	}

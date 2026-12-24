@@ -186,3 +186,22 @@ describe('getMyRSVP', () => {
     await expect(api.getMyRSVP('s1')).resolves.toBeNull();
   });
 });
+
+describe('amend and reverse', () => {
+  it('routes the amend seed, preview and confirm under /admin/transactions', async () => {
+    const settlement = { per_hour: true, extra_rate_cents: 2900 };
+    await api.getAmendSeed('t1');
+    expect(client.get).toHaveBeenCalledWith('/admin/transactions/t1/amend');
+    await api.previewAmend('t1', { settlement });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/amend/preview', { settlement });
+    await api.amendTransaction('t1', { settlement, reason: 'Venue rate', request_id: 'r1', expected_fingerprint: 'f1' });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/amend', { settlement, reason: 'Venue rate', request_id: 'r1', expected_fingerprint: 'f1' });
+  });
+
+  it('sends a reason and request ID with every reversal', async () => {
+    await api.reverseTransaction('t1', { reason: 'Recorded twice', request_id: 'r1' });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/reverse', { reason: 'Recorded twice', request_id: 'r1' });
+    await api.reverseSettlement('st1', { reason: 'Wrong night', request_id: 'r2' });
+    expect(client.post).toHaveBeenCalledWith('/admin/settlements/st1/reverse', { reason: 'Wrong night', request_id: 'r2' });
+  });
+});

@@ -1729,34 +1729,161 @@ paths:
   /admin/transactions/{id}/reverse:
     post:
       tags: [Ledger]
-      summary: Reverse a transaction
+      summary: Reverse a session settlement or shared expense
       description: >
-        Posts the exact negation of the original. This is the only way to undo
-        anything — there is deliberately no edit or delete endpoint, and both the
-        original and its reversal stay visible. Approved admins only. Session charges
-        use the same atomic reversal as the settlement endpoint: ledger effects and
-        settlement status commit together. Reversal transactions cannot be reversed.
+        Posts the exact negation of the current version, dated at the original's
+        occurred_at, with the reason stored as correction_reason. Only session
+        settlements and shared expenses have a handler; every other kind is refused
+        with not_correctable, as is a reversal. A session settlement goes through the
+        settlement reversal path and leaves the session awaiting settlement. Runs as a
+        reviewed money operation (action reverse_transaction): a retry with the same
+        request_id and contents returns the first reversal. Plain reversal keeps its
+        member notices, with the reason added. Approved admins only (spec 018).
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              required: [reason, request_id]
               properties:
-                description:
-                  type: string
+                reason: { type: string, minLength: 1, maxLength: 1000, description: Trimmed; no control characters except newlines. }
+                request_id: { type: string, format: uuid }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
-        "422":
-          description: Reversing a reversal is forbidden (reversal_not_allowed).
+        "400":
+          description: reason_required or invalid_input.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/LedgerConflict"
+          description: not_current (already amended or reversed) or request_conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable (kind has no handler, or a reversal).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/transactions/{id}/amend:
+    get:
+      tags: [Ledger]
+      summary: Amend form seed
+      description: >
+        The version's recorded inputs, never current club defaults. A settlement
+        recorded without a shuttle count opens with its recorded unit total. A shared
+        expense opens with the inputs its money operation stored, or with the ledger
+        amounts as an exact split (from_ledger) when there are none. actionable is
+        false when the version is no longer current, or its session is cancelled or
+        imported.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Form seed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendSeed" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: not_correctable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Ledger]
+      summary: Amend a session settlement or shared expense
+      description: >
+        In one database transaction: reverse the current version (dated at its
+        occurred_at) and post the replacement (corrects_transaction_id = the version,
+        the original's occurred_at unless a shared expense's date changed), both with
+        correction_reason. Runs as a reviewed money operation (action
+        amend_transaction, reversal step 0, replacement step 1). expected_fingerprint
+        must match a preview of the same inputs and current state, or the request is
+        refused with stale_preview. One transaction_amended notice goes to each member
+        whose amount changed; no reversal or new charge notice is sent.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AmendRequest" }
+      responses:
+        "201":
+          description: The reversal and the replacement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendResult" }
+        "400":
+          description: reason_required or invalid_input.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: not_current, stale_preview or request_conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/transactions/{id}/amend/preview:
+    post:
+      tags: [Ledger]
+      summary: Preview an amend
+      description: >
+        Runs the whole amend and rolls it back, so the figures are computed by the
+        code that will post them. Writes nothing. reason, request_id and
+        expected_fingerprint are ignored here.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AmendRequest" }
+      responses:
+        "200":
+          description: Preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmendPreview" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: not_current.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
+        "422":
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "403":
           $ref: "#/components/responses/Forbidden"
 
@@ -2227,6 +2354,8 @@ paths:
         visible. Approved admins only. Ledger undo and settlement reversal metadata
         commit atomically under the session lock; competing reversals cannot both
         succeed. A failed write leaves the original settlement and money unchanged.
+        A reason is required (reason_required); older clients may send it as
+        description. The reversal is dated at the settlement's occurred_at.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2236,8 +2365,8 @@ paths:
             schema:
               type: object
               properties:
-                description:
-                  type: string
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+                description: { type: string, description: Accepted as the reason when reason is absent. }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
@@ -3361,7 +3490,7 @@ components:
           format: uuid
         notification_type:
           type: string
-          enum: [rsvp_reminder, session_reminder, rsvp_deadline, waitlist_update, admin_announcement, balance_low, balance_negative, session_charge, session_charge_reversed, shared_expense]
+          enum: [rsvp_reminder, session_reminder, rsvp_deadline, waitlist_update, admin_announcement, balance_low, balance_negative, session_charge, session_charge_reversed, shared_expense, transaction_amended]
         title:
           type: string
         body:
@@ -3693,6 +3822,14 @@ components:
             - opening_balances_already_recorded
             - not_settleable
             - invariant_violated
+            - reason_required
+            - not_current
+            - not_correctable
+            - no_change
+            - stale_preview
+            - removed_member_changed
+            - fixed_field_changed
+            - request_conflict
         message:
           type: string
         details:
@@ -3743,9 +3880,14 @@ components:
     LedgerActivityView:
       type: object
       required: [id, occurred_at]
+      description: >
+        One member movement, one game, or one shared expense. A settlement or shared
+        expense chain (the original, its replacements and their reversals) is one
+        activity at its current version; its reversals are not listed separately.
       oneOf:
         - required: [entry]
         - required: [game]
+        - required: [expense]
       properties:
         id: { type: string, format: uuid }
         occurred_at: { type: string, format: date-time, description: Last accounting posting for this activity }
@@ -3753,6 +3895,8 @@ components:
           $ref: "#/components/schemas/LedgerEntryView"
         game:
           $ref: "#/components/schemas/LedgerGameView"
+        expense:
+          $ref: "#/components/schemas/LedgerExpenseView"
 
     LedgerGameView:
       type: object
@@ -3765,6 +3909,14 @@ components:
         total_charged_cents: { type: integer, format: int64, description: Sum of gross member shares, including the payer's own share }
         reversed: { type: boolean }
         source_count: { type: integer }
+        transaction_id: { type: string, format: uuid, description: Native settlements. The current version's transaction, which the amend and reverse routes take. }
+        settlement_id: { type: string, format: uuid, description: Native settlements. The current version's settlement. }
+        amended: { type: boolean }
+        reason: { type: string, description: Reason of the latest amend or reversal. }
+        history:
+          type: array
+          description: Newest first.
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
         shares:
           type: array
           items:
@@ -3778,9 +3930,144 @@ components:
               paid_cents: { type: integer, format: int64, description: Paid on behalf of the group }
               amount_cents: { type: integer, format: int64, description: Net account movement for the game }
               balance_after_cents: { type: integer, format: int64, description: Account balance at the game's last posting }
+              former: { type: boolean, description: "Only on an earlier version of the chain: an amend removed this member, so the share is $0." }
               guest_names:
                 type: array
                 items: { type: string }
+
+    LedgerExpenseView:
+      type: object
+      description: >
+        One shared expense chain. Shares are rebuilt from the stored inputs and
+        checked against the ledger; when that is not possible shares_available is
+        false and each share carries only amount_cents.
+      properties:
+        transaction_id: { type: string, format: uuid, description: The current version, which the amend and reverse routes take. }
+        description: { type: string }
+        category: { type: string, enum: [food, coffee, other] }
+        occurred_on: { type: string, format: date }
+        total_cents: { type: integer, format: int64 }
+        payer:
+          type: object
+          properties:
+            user_id: { type: string, format: uuid }
+            name: { type: string }
+            bank: { type: boolean }
+        split_method: { type: string, enum: [equal, exact, shares, ""] }
+        reversed: { type: boolean }
+        amended: { type: boolean }
+        reason: { type: string }
+        shares_available: { type: boolean }
+        shares:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              user_id: { type: string, format: uuid }
+              member_name: { type: string }
+              inactive: { type: boolean }
+              share_cents: { type: integer, format: int64, description: What the member owes. Zero for a payer who is not splitting and for a member only on an earlier version. }
+              paid_cents: { type: integer, format: int64, description: The payer's outlay. }
+              amount_cents: { type: integer, format: int64, description: Balance change, paid less share. }
+              balance_after_cents: { type: integer, format: int64 }
+        history:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
+
+    LedgerHistoryItem:
+      type: object
+      properties:
+        action: { type: string, enum: [amended, reversed] }
+        recorded_at: { type: string, format: date-time }
+        actor_name: { type: string }
+        reason: { type: string }
+        old_total_cents: { type: integer, format: int64 }
+        new_total_cents: { type: integer, format: int64, description: Absent for a reversal. }
+        changes:
+          type: array
+          description: Only members whose amount changed.
+          items: { $ref: "#/components/schemas/AmendChange" }
+
+    AmendChange:
+      type: object
+      description: >
+        One member's amount on the old and new version: their charge (guests
+        included) for a settlement, their share for a shared expense. The paid fields
+        carry a shared expense payer's outlay. A missing member counts as zero.
+      properties:
+        user_id: { type: string, format: uuid }
+        member_name: { type: string }
+        old_cents: { type: integer, format: int64 }
+        new_cents: { type: integer, format: int64 }
+        old_paid_cents: { type: integer, format: int64 }
+        new_paid_cents: { type: integer, format: int64 }
+
+    AmendAssets:
+      type: object
+      properties:
+        bank_cents: { type: integer, format: int64 }
+        court_credit_cents: { type: integer, format: int64 }
+        shuttle_units: { type: integer }
+        shuttle_value_cents: { type: integer, format: int64 }
+
+    AmendSeed:
+      type: object
+      properties:
+        kind: { type: string, enum: [session_settlement, shared_expense] }
+        transaction_id: { type: string, format: uuid }
+        actionable: { type: boolean }
+        settlement:
+          type: object
+          properties:
+            session_id: { type: string, format: uuid }
+            session_title: { type: string }
+            settlement_id: { type: string, format: uuid }
+            input: { $ref: "#/components/schemas/SettlementRequest" }
+        expense:
+          type: object
+          properties:
+            input: { $ref: "#/components/schemas/SharedExpenseInput" }
+            from_ledger: { type: boolean }
+
+    AmendRequest:
+      type: object
+      description: >
+        Send settlement for a session settlement and expense for a shared expense.
+        Omitted settlement rates and lines fall back to the version being amended.
+      properties:
+        settlement: { $ref: "#/components/schemas/SettlementRequest" }
+        expense: { $ref: "#/components/schemas/SharedExpenseInput" }
+        reason: { type: string, minLength: 1, maxLength: 1000, description: Required to confirm. }
+        request_id: { type: string, format: uuid, description: Required to confirm. }
+        expected_fingerprint: { type: string, description: The preview's fingerprint. Required to confirm. }
+
+    AmendPreview:
+      type: object
+      properties:
+        kind: { type: string, enum: [session_settlement, shared_expense] }
+        transaction_id: { type: string, format: uuid }
+        fingerprint: { type: string }
+        title: { type: string }
+        old_total_cents: { type: integer, format: int64 }
+        new_total_cents: { type: integer, format: int64 }
+        changes:
+          type: array
+          description: Every member on either version, named and sorted by name.
+          items: { $ref: "#/components/schemas/AmendChange" }
+        assets:
+          type: object
+          properties:
+            before: { $ref: "#/components/schemas/AmendAssets" }
+            after: { $ref: "#/components/schemas/AmendAssets" }
+        settlement_preview: { $ref: "#/components/schemas/SettlementPreview" }
+        expense_preview: { $ref: "#/components/schemas/SharedExpensePreview" }
+
+    AmendResult:
+      type: object
+      properties:
+        replacement: { $ref: "#/components/schemas/Transaction" }
+        reversal: { $ref: "#/components/schemas/Transaction" }
 
     LedgerEntryView:
       type: object
@@ -4107,6 +4394,13 @@ components:
                 actual_shuttles: { type: integer, description: Present for actual-count whole-session expenses. Absent for estimated legacy settlements. }
             settled_at: { type: string, format: date-time }
             reversed_at: { type: string, format: date-time, nullable: true }
+            transaction_id: { type: string, format: uuid, description: This version's transaction, which the amend and reverse routes take. }
+            amended: { type: boolean }
+            reason: { type: string, description: Reason of the latest amend or reversal in this settlement's chain. }
+            history:
+              type: array
+              description: The chain's amends and reversals, newest first.
+              items: { $ref: "#/components/schemas/LedgerHistoryItem" }
 
     PastSession:
       type: object

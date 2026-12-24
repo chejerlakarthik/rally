@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -243,12 +244,17 @@ func (s *SettlementService) Preview(in SettleInput) (*SettlementPreview, error) 
 		return nil, err
 	}
 
-	preview, _, err := s.cost(in.SessionID, r, lines, stock)
+	preview, _, err := s.cost(in.SessionID, r, lines, stock, nil)
 	if err != nil {
 		return nil, err
 	}
 	return preview, nil
 }
+
+// shuttleValuer values a number of shuttles taken for a session and reports the
+// stock left behind. Settling uses money.Stock.Consume; an amend substitutes the
+// spec 018 rule that keeps the value already recorded for unchanged usage.
+type shuttleValuer func(units int) (int64, money.Stock, error)
 
 // bandCharge is one participant's share of one band, before comping.
 type bandCharge struct {
@@ -266,9 +272,13 @@ func (s *SettlementService) cost(
 	r rates,
 	lines []LineInput,
 	stock money.Stock,
+	valuer shuttleValuer,
 ) (*SettlementPreview, []int64, error) {
+	if valuer == nil {
+		valuer = stock.Consume
+	}
 	if r.perHour {
-		return s.costHours(sessionID, r, lines, stock)
+		return s.costHours(sessionID, r, lines, stock, valuer)
 	}
 	if err := validateLines(lines, r.hasExtra()); err != nil {
 		return nil, nil, err
@@ -291,7 +301,7 @@ func (s *SettlementService) cost(
 		}
 	}
 
-	baseShuttleCents, afterBase, err := stock.Consume(baseUnits)
+	baseShuttleCents, afterBase, err := valuer(baseUnits)
 	if err != nil {
 		return nil, nil, wrapStockShortfall(err, baseUnits+extraUnits, stock.Units)
 	}
@@ -535,138 +545,178 @@ func (s *SettlementService) Settle(in SettleInput) (*models.Settlement, *Settlem
 			First(&session, "id = ?", in.SessionID).Error; err != nil {
 			return err
 		}
-		if err := rejectImportedSettlement(tx, in.SessionID); err != nil {
-			return err
-		}
-		if session.Status == models.SessionStatusCancelled {
-			return ErrNotSettleable("This session was cancelled, so there is nothing to settle.")
-		}
-
-		var live int64
-		if err := tx.Model(&models.Settlement{}).
-			Where("session_id = ? AND reversed_at IS NULL", in.SessionID).
-			Count(&live).Error; err != nil {
-			return err
-		}
-		if live > 0 {
-			return ErrSessionAlreadySettled()
-		}
-
-		r, err := s.resolveRates(in)
-		if err != nil {
-			return err
-		}
-
-		lines := in.Lines
-		if lines == nil {
-			lines, err = s.defaultLines(in.SessionID, r.hasExtra())
-			if err != nil {
-				return err
-			}
-		}
-		if len(lines) == 0 {
-			return ErrNotSettleable("Nobody is on this settlement.")
-		}
-
-		// Acquire all affected account locks in the ledger's global order before
-		// reading stock. Locking stock alone first can deadlock with a purchase.
-		var accounts []models.Account
-		ids := make([]uuid.UUID, 0, len(lines))
-		for _, line := range lines {
-			ids = append(ids, line.UserID)
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("kind != ? OR user_id IN ?", models.AccountKindPlayer, ids).Order("id").Find(&accounts).Error; err != nil {
-			return err
-		}
-		if in.expenseForm {
-			if session.EndsAt == nil || !session.EndsAt.Before(utils.NowInSydney()) {
-				return ErrNotSettleable("This session has not finished yet.")
-			}
-			if err := validateExpenseMembers(tx, lines); err != nil {
-				return err
-			}
-		}
-		stock, err := s.ledger.StockPosition(tx)
-		if err != nil {
-			return err
-		}
-
-		costed, amounts, err := s.cost(in.SessionID, r, lines, stock)
-		if err != nil {
-			return err
-		}
-		if in.ExpectedPreview != "" && in.ExpectedPreview != costed.Fingerprint {
-			return newLedgerError("preview_changed", 409, "The expense has changed. Review a new preview before confirming.")
-		}
-		preview = costed
-
-		movements, err := s.movements(tx, r, costed, lines, amounts)
-		if err != nil {
-			return err
-		}
-
-		txn, err := s.ledger.PostWithin(tx, PostInput{
-			Kind:        models.TxnSessionSettlement,
-			SessionID:   &in.SessionID,
-			Description: settlementDescription(session, r),
-			OccurredAt:  settlementOccurredAt(session),
-			CreatedBy:   in.SettledBy,
-			Movements:   movements,
-		})
-		if err != nil {
-			return err
-		}
-
-		record := models.Settlement{
-			SessionID:        in.SessionID,
-			HourBands:        costed.HourBands,
-			ActualShuttles:   in.ActualShuttles,
-			TransactionID:    txn.ID,
-			BaseHours:        r.baseHours,
-			BaseRateCents:    r.baseRateCents,
-			ExtraHours:       r.extraHours,
-			ExtraRateCents:   r.extraRateCents,
-			ShuttlesPerHour:  r.shuttlesPerHour,
-			BaseShuttleCents: costed.Bands["base"].ShuttleCents,
-			BaseShuttleUnits: costed.Bands["base"].ShuttleUnits,
-			SettledAt:        utils.NowInSydney(),
-			SettledBy:        in.SettledBy,
-		}
-		if extra, ok := costed.Bands["extra"]; ok {
-			record.ExtraShuttleCents = extra.ShuttleCents
-			record.ExtraShuttleUnits = extra.ShuttleUnits
-		}
-		if err := tx.Create(&record).Error; err != nil {
-			return err
-		}
-
-		for i, line := range lines {
-			chargeLine := models.ChargeLine{
-				HoursPlayed:  costed.Lines[i].HoursPlayed,
-				SettlementID: record.ID,
-				UserID:       line.UserID,
-				GuestName:    line.GuestName,
-				InBase:       costed.Lines[i].InBase,
-				InExtra:      costed.Lines[i].InExtra,
-				Comped:       line.Comped,
-				AmountCents:  amounts[i],
-			}
-			if err := tx.Create(&chargeLine).Error; err != nil {
-				return err
-			}
-		}
-
-		if err := s.queueChargesWithin(tx, session, record, costed.Lines, nil); err != nil {
-			return err
-		}
-		settlement = &record
-		return nil
+		var err error
+		settlement, preview, _, err = s.settleWithin(tx, session, in, settleOptions{})
+		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
 	return settlement, preview, nil
+}
+
+// settleOptions carries what an amend changes about posting a settlement.
+type settleOptions struct {
+	// valuer replaces consuming shuttles at the stock average.
+	valuer shuttleValuer
+	// correctsTransactionID, reason, operationID and step link a replacement
+	// to the version it replaces and to the reviewed submission.
+	correctsTransactionID *uuid.UUID
+	reason                string
+	operationID           *uuid.UUID
+	step                  *int16
+	// occurredAt overrides the session-end date.
+	occurredAt time.Time
+	// quiet skips the charge notices: an amend sends one amended notice instead.
+	quiet bool
+	// originalMembers lets a member who is no longer approved stay on an amended
+	// settlement when they were on the original. nil applies no member rule.
+	originalMembers map[uuid.UUID]bool
+}
+
+// settleWithin posts a settlement in the caller's transaction. The caller holds
+// the financial table lock and the session row lock.
+func (s *SettlementService) settleWithin(tx *gorm.DB, session models.Session, in SettleInput, opts settleOptions) (*models.Settlement, *SettlementPreview, *models.Transaction, error) {
+	if err := rejectImportedSettlement(tx, in.SessionID); err != nil {
+		return nil, nil, nil, err
+	}
+	if session.Status == models.SessionStatusCancelled {
+		return nil, nil, nil, ErrNotSettleable("This session was cancelled, so there is nothing to settle.")
+	}
+
+	var live int64
+	if err := tx.Model(&models.Settlement{}).
+		Where("session_id = ? AND reversed_at IS NULL", in.SessionID).
+		Count(&live).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	if live > 0 {
+		return nil, nil, nil, ErrSessionAlreadySettled()
+	}
+
+	r, err := s.resolveRates(in)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	lines := in.Lines
+	if lines == nil {
+		lines, err = s.defaultLines(in.SessionID, r.hasExtra())
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if len(lines) == 0 {
+		return nil, nil, nil, ErrNotSettleable("Nobody is on this settlement.")
+	}
+
+	// Acquire all affected account locks in the ledger's global order before
+	// reading stock. Locking stock alone first can deadlock with a purchase.
+	var accounts []models.Account
+	ids := make([]uuid.UUID, 0, len(lines))
+	for _, line := range lines {
+		ids = append(ids, line.UserID)
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("kind != ? OR user_id IN ?", models.AccountKindPlayer, ids).Order("id").Find(&accounts).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	if in.expenseForm {
+		if session.EndsAt == nil || !session.EndsAt.Before(utils.NowInSydney()) {
+			return nil, nil, nil, ErrNotSettleable("This session has not finished yet.")
+		}
+		if err := validateExpenseMembers(tx, lines); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if opts.originalMembers != nil {
+		if err := validateAmendMembers(tx, lines, opts.originalMembers); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	stock, err := s.ledger.StockPosition(tx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	costed, amounts, err := s.cost(in.SessionID, r, lines, stock, opts.valuer)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if in.ExpectedPreview != "" && in.ExpectedPreview != costed.Fingerprint {
+		return nil, nil, nil, newLedgerError("preview_changed", 409, "The expense has changed. Review a new preview before confirming.")
+	}
+
+	movements, err := s.movements(tx, r, costed, lines, amounts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	occurredAt := opts.occurredAt
+	if occurredAt.IsZero() {
+		occurredAt = settlementOccurredAt(session)
+	}
+	txn, err := s.ledger.PostWithin(tx, PostInput{
+		Kind:                  models.TxnSessionSettlement,
+		SessionID:             &in.SessionID,
+		CorrectsTransactionID: opts.correctsTransactionID,
+		CorrectionReason:      opts.reason,
+		MoneyOperationID:      opts.operationID,
+		OperationStep:         opts.step,
+		Description:           settlementDescription(session, r),
+		OccurredAt:            occurredAt,
+		CreatedBy:             in.SettledBy,
+		Movements:             movements,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	record := models.Settlement{
+		SessionID:        in.SessionID,
+		HourBands:        costed.HourBands,
+		ActualShuttles:   r.actualShuttles,
+		TransactionID:    txn.ID,
+		BaseHours:        r.baseHours,
+		BaseRateCents:    r.baseRateCents,
+		ExtraHours:       r.extraHours,
+		ExtraRateCents:   r.extraRateCents,
+		ShuttlesPerHour:  r.shuttlesPerHour,
+		BaseShuttleCents: costed.Bands["base"].ShuttleCents,
+		BaseShuttleUnits: costed.Bands["base"].ShuttleUnits,
+		SettledAt:        utils.NowInSydney(),
+		SettledBy:        in.SettledBy,
+	}
+	if extra, ok := costed.Bands["extra"]; ok {
+		record.ExtraShuttleCents = extra.ShuttleCents
+		record.ExtraShuttleUnits = extra.ShuttleUnits
+	}
+	if err := tx.Create(&record).Error; err != nil {
+		return nil, nil, nil, err
+	}
+
+	for i, line := range lines {
+		chargeLine := models.ChargeLine{
+			HoursPlayed:  costed.Lines[i].HoursPlayed,
+			SettlementID: record.ID,
+			UserID:       line.UserID,
+			GuestName:    line.GuestName,
+			InBase:       costed.Lines[i].InBase,
+			InExtra:      costed.Lines[i].InExtra,
+			Comped:       line.Comped,
+			AmountCents:  amounts[i],
+		}
+		if err := tx.Create(&chargeLine).Error; err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	if !opts.quiet {
+		if err := s.queueChargesWithin(tx, session, record, costed.Lines, nil, ""); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return &record, costed, txn, nil
 }
 
 // movements turns a costed settlement into ledger movements.
@@ -756,51 +806,82 @@ func (s *SettlementService) ReverseSettlement(settlementID uuid.UUID, reason str
 	if err := database.DB.First(&reference, "id = ?", settlementID).Error; err != nil {
 		return nil, err
 	}
+	reason = strings.TrimSpace(reason)
+	members, err := transactionMemberIDs(database.DB, reference.TransactionID)
+	if err != nil {
+		return nil, err
+	}
 	var reversal *models.Transaction
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockFinancialTransactions(tx); err != nil {
 			return err
 		}
-		var session models.Session
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&session, "id = ?", reference.SessionID).Error; err != nil {
-			return err
-		}
-		var settlement models.Settlement
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Lines").First(&settlement, "id = ?", settlementID).Error; err != nil {
-			return err
-		}
-		if !settlement.IsLive() {
-			return ErrTransactionAlreadyReversed()
-		}
-		if reason == "" {
-			reason = "Settlement reversed"
-		}
-		var original models.Transaction
-		if err := tx.First(&original, "id = ?", settlement.TransactionID).Error; err != nil {
-			return err
-		}
-		if original.Kind != models.TxnSessionSettlement || original.SessionID == nil || *original.SessionID != session.ID {
-			return ErrNotSettleable("The settlement does not reference its session's charge transaction.")
+		// SHARE-lock the charged members before the session, as the money
+		// runner does, so none can be removed while their charge comes back.
+		if len(members) > 0 {
+			if err := lockMoneyMembers(tx, members); err != nil {
+				return err
+			}
 		}
 		var err error
-		reversal, err = s.ledger.reverseTransactionWithin(tx, settlement.TransactionID, reason, reversedBy)
-		if err != nil {
-			return err
-		}
-		now := utils.NowInSydney()
-		if err := tx.Model(&settlement).Updates(map[string]any{"reversed_at": now, "reversed_by": reversedBy}).Error; err != nil {
-			return err
-		}
-		if err := suppressSettlementReceiptsWithin(tx, settlementID); err != nil {
-			return err
-		}
-		lines := make([]ChargeLineView, 0, len(settlement.Lines))
-		for _, line := range settlement.Lines {
-			lines = append(lines, ChargeLineView{UserID: line.UserID, AmountCents: line.AmountCents})
-		}
-		return s.queueChargesWithin(tx, session, settlement, lines, reversal)
+		reversal, err = s.reverseSettlementWithin(tx, reference.SessionID, settlementID, reversedBy, reversalOptions{Description: reason, Reason: reason})
+		return err
 	})
 	if err != nil {
+		return nil, err
+	}
+	return reversal, nil
+}
+
+// reverseSettlementWithin reverses a settlement in the caller's transaction,
+// which already holds the financial table lock. It locks the session, then the
+// settlement, then (through the ledger) the original transaction and accounts.
+// With opts.Amend the charge reversal notices are not queued: the amend that
+// called it sends one amended notice per changed member instead.
+func (s *SettlementService) reverseSettlementWithin(tx *gorm.DB, sessionID, settlementID, reversedBy uuid.UUID, opts reversalOptions) (*models.Transaction, error) {
+	var session models.Session
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&session, "id = ?", sessionID).Error; err != nil {
+		return nil, err
+	}
+	var settlement models.Settlement
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Lines").First(&settlement, "id = ?", settlementID).Error; err != nil {
+		return nil, err
+	}
+	if settlement.SessionID != session.ID {
+		return nil, ErrNotSettleable("The settlement does not belong to this session.")
+	}
+	if !settlement.IsLive() {
+		return nil, ErrTransactionAlreadyReversed()
+	}
+	if opts.Description == "" {
+		opts.Description = "Settlement reversed"
+	}
+	var original models.Transaction
+	if err := tx.First(&original, "id = ?", settlement.TransactionID).Error; err != nil {
+		return nil, err
+	}
+	if original.Kind != models.TxnSessionSettlement || original.SessionID == nil || *original.SessionID != session.ID {
+		return nil, ErrNotSettleable("The settlement does not reference its session's charge transaction.")
+	}
+	reversal, err := s.ledger.reverseTransactionWithin(tx, settlement.TransactionID, reversedBy, opts)
+	if err != nil {
+		return nil, err
+	}
+	now := utils.NowInSydney()
+	if err := tx.Model(&settlement).Updates(map[string]any{"reversed_at": now, "reversed_by": reversedBy}).Error; err != nil {
+		return nil, err
+	}
+	if err := suppressSettlementReceiptsWithin(tx, settlementID); err != nil {
+		return nil, err
+	}
+	if opts.Amend {
+		return reversal, nil
+	}
+	lines := make([]ChargeLineView, 0, len(settlement.Lines))
+	for _, line := range settlement.Lines {
+		lines = append(lines, ChargeLineView{UserID: line.UserID, AmountCents: line.AmountCents})
+	}
+	if err := s.queueChargesWithin(tx, session, settlement, lines, reversal, opts.Reason); err != nil {
 		return nil, err
 	}
 	return reversal, nil
@@ -895,6 +976,12 @@ type SettlementView struct {
 	Lines        []ChargeLineView     `json:"lines"`
 	SettledAt    time.Time            `json:"settled_at"`
 	ReversedAt   *time.Time           `json:"reversed_at"`
+	// TransactionID is the version's ledger transaction, which the amend and
+	// reverse routes take. Amended, Reason and History describe its chain.
+	TransactionID *uuid.UUID          `json:"transaction_id,omitempty"`
+	Amended       bool                `json:"amended"`
+	Reason        string              `json:"reason,omitempty"`
+	History       []LedgerHistoryItem `json:"history,omitempty"`
 }
 
 type SessionSummary struct {
@@ -1022,7 +1109,7 @@ func (s *SettlementService) settlementView(sessionID uuid.UUID, settlement *mode
 
 	consumed := settlement.CourtCents() + settlement.ShuttleCents()
 
-	return &SettlementView{
+	view := &SettlementView{
 		HourBands:    settlement.HourBands,
 		SettlementID: &settlement.ID,
 		Session: SessionSummary{
@@ -1047,10 +1134,15 @@ func (s *SettlementService) settlementView(sessionID uuid.UUID, settlement *mode
 			ChargedCents: charged,
 			SurplusCents: charged - consumed,
 		},
-		Lines:      lines,
-		SettledAt:  settlement.SettledAt,
-		ReversedAt: settlement.ReversedAt,
-	}, nil
+		Lines:         lines,
+		SettledAt:     settlement.SettledAt,
+		ReversedAt:    settlement.ReversedAt,
+		TransactionID: &settlement.TransactionID,
+	}
+	if err := settlementChainDetails(database.DB, view, settlement.TransactionID); err != nil {
+		return nil, err
+	}
+	return view, nil
 }
 
 // TransactionalNotificationQueue captures intent under the money transaction.

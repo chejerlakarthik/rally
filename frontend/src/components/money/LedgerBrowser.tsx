@@ -73,9 +73,9 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
       </div>
       <p className="text-sm text-slate-500">
         {mineOnly ? 'Your transactions' : 'All member transactions, including inactive members'}.
-        {' '}Expand a game to see each member’s share and balance.
+        {' '}Expand a game or shared expense to see each member’s share and balance.
       </p>
-      {entries.length > 0 && <LedgerList entries={entries} showMember={!mineOnly} userId={userId} onReversed={canReverse ? () => { setRetry((value) => value + 1); onChanged?.(); } : undefined} />}
+      {entries.length > 0 && <LedgerList entries={entries} showMember={!mineOnly} userId={userId} onChanged={canReverse ? () => { setRetry((value) => value + 1); onChanged?.(); } : undefined} />}
       {error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           Could not load transactions. Your history is still saved.

@@ -17,6 +17,10 @@ const (
 	MoneyOperationCreateSharedExpense  MoneyOperationAction = "create_shared_expense"
 	MoneyOperationCorrectSharedExpense MoneyOperationAction = "correct_shared_expense"
 	MoneyOperationCorrectSettlement    MoneyOperationAction = "correct_settlement"
+	// MoneyOperationAmendTransaction replaces a session settlement or shared
+	// expense with a corrected version: an exact reversal (step 0) and the
+	// replacement (step 1), posted together (spec 018).
+	MoneyOperationAmendTransaction MoneyOperationAction = "amend_transaction"
 )
 
 // MoneyOperation durably binds one submission ID to its accepted contents and
