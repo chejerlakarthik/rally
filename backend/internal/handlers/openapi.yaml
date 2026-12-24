@@ -1,7 +1,9 @@
 openapi: 3.0.3
 info:
-  title: RallyUp API
-  description: RallyUp Badminton Club management API — member registration, session scheduling, RSVP tracking, and notifications.
+  title: Rally API
+  description: >-
+    Rally badminton club management API. Health checks, the documentation UI,
+    browser telemetry, and private worker endpoints are operational surfaces.
   version: 1.0.0
 
 servers:
@@ -11,6 +13,8 @@ servers:
 tags:
   - name: Public
     description: No authentication required
+  - name: Authentication
+    description: Auth0 sign-in and registration
   - name: Users
     description: User profile and member listing
   - name: Sessions
@@ -53,6 +57,46 @@ paths:
                 $ref: "#/components/schemas/Club"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /auth/callback:
+    post:
+      tags: [Authentication]
+      summary: Sync a member after Auth0 sign-in
+      operationId: authCallback
+      description: >-
+        Requires a valid Auth0 access token. First-time callers can register or
+        claim an invitation before they have a linked member account. Display
+        fields are optional. Auth0 supplies the account identity.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                profile_picture: { type: string }
+      responses:
+        "200":
+          description: Synced member and whether a new registration was created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, is_new]
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  is_new: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The email is already linked or an invitation requires a verified email
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Member registration or sync failed
+        "502":
+          description: Auth0 profile verification temporarily unavailable
 
   /users/me:
     get:
@@ -1099,6 +1143,70 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /admin/sessions/{id}/rsvp-reminder:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [Notifications]
+      summary: Preview who would receive an RSVP reminder
+      operationId: previewRSVPReminder
+      description: >-
+        Requires an approved admin. Counts approved members without a stored RSVP
+        while the session is open and both its start and deadline are in the future.
+        The preview creates no reminders.
+      responses:
+        "200":
+          description: Audience count and any active manual reminder cooldown
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RSVPReminderPreview" }
+        "400": { description: Invalid session ID }
+        "401": { description: Authentication required }
+        "403": { description: Approved admin required }
+        "404": { description: Session not found }
+        "409": { description: Session is ineligible for reminders }
+        "500": { description: Could not preview the reminder }
+    post:
+      tags: [Notifications]
+      summary: Queue an RSVP reminder batch
+      operationId: sendRSVPReminder
+      description: >-
+        Requires an approved admin. Rechecks the audience under the session lock.
+        Replays the stored result for the same actor, session and request ID.
+        A nonempty audience starts a one-hour session cooldown. Counts reflect
+        publication-time eligibility and suppression.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Saved batch and counts, or the result of an empty audience
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RSVPReminderBatch" }
+        "400": { description: Invalid session or request ID }
+        "401": { description: Authentication required }
+        "403": { description: Approved admin required }
+        "404": { description: Session not found }
+        "409": { description: Session is ineligible or the request ID belongs to another actor or session }
+        "429":
+          description: Manual reminder cooldown is active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, next_allowed_at]
+                properties:
+                  message: { type: string }
+                  next_allowed_at: { type: string, format: date-time }
+        "500": { description: Could not confirm the batch. Retry with the same request ID. }
 
   /admin/sessions/{id}/rsvp/{userId}:
     post:
@@ -3750,6 +3858,26 @@ components:
         time_format:
           type: string
           enum: [12h, 24h]
+
+    RSVPReminderPreview:
+      type: object
+      required: [audience_count, next_allowed_at]
+      properties:
+        audience_count: { type: integer, minimum: 0 }
+        next_allowed_at: { type: string, format: date-time, nullable: true }
+
+    RSVPReminderBatch:
+      allOf:
+        - $ref: "#/components/schemas/RSVPReminderPreview"
+        - type: object
+          required: [id, request_id, session_id, queued_count, suppressed_count, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            request_id: { type: string, format: uuid }
+            session_id: { type: string, format: uuid }
+            queued_count: { type: integer, minimum: 0 }
+            suppressed_count: { type: integer, minimum: 0 }
+            created_at: { type: string, format: date-time }
 
     SendAnnouncementRequest:
       type: object

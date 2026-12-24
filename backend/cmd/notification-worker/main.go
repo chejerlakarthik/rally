@@ -37,7 +37,6 @@ func main() {
 	notifications := services.NewNotificationService(services.NotificationConfig{
 		Disabled: cfg.NotificationsDisabled, FirebaseProjectID: cfg.FirebaseProjectID, FirebaseCredentials: cfg.FirebaseCredentials, FrontendURL: cfg.FrontendURL,
 	})
-	// Preview worker does not inherit the API's diagnostic email allowlist.
 	router := handlers.NewNotificationWorkerRouter(audience, schedulerEmail, idtoken.Validate, func(ctx context.Context) (any, error) {
 		result, err := runScheduledWork(ctx, false, func(ctx context.Context) error {
 			scan, err := notifications.QueueDueRSVPReminders(ctx, time.Now().UTC(), 100)

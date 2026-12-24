@@ -63,7 +63,7 @@ export NOTIFICATION_WORKER_AUDIENCE NOTIFICATION_SCHEDULER_EMAIL
 python3 - "$worker_env" <<'PY'
 import json, os, sys
 keys=['DATABASE_URL','NOTIFICATIONS_DISABLED','FRONTEND_URL','FIREBASE_PROJECT_ID','NOTIFICATION_WORKER_AUDIENCE','NOTIFICATION_SCHEDULER_EMAIL']
-with open(sys.argv[1],'w') as f:json.dump({**{k:os.environ[k] for k in keys},'GIN_MODE':'release','OTEL_ENABLED':'false','TIMEZONE':'Australia/Sydney'},f)
+with open(sys.argv[1],'w') as f:json.dump({**{k:os.environ[k] for k in keys},'GIN_MODE':'release','OTEL_ENABLED':'false'},f)
 PY
 # A custom audience lets the first revision start with a known exact audience,
 # before the generated Cloud Run URL exists. Both IAM and the handler enforce it.

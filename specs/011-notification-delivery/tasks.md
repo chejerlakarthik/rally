@@ -6,6 +6,9 @@
 
 **Tests**: Required by FR-017. Tasks are ordered by the authoritative six-release sequence, with user-story labels retained. Task IDs were renumbered on 2026-10-13; old review references refer to the previous version.
 
+
+Reconciled 24 December 2026. Releases R1–R6 shipped in #86, #88, #89, #90, #92 and #93. T048 tracks the separate end-to-end rollout evidence.
+
 ## Setup
 
 - [x] T001 Record release cutover/configuration and migration ownership in `specs/011-notification-delivery/quickstart.md`, including forward-only client cutover and no backlog replay.
@@ -28,18 +31,18 @@
 
 ## Release 2: US1 — Device-only controls; preserve registrations
 
-- [ ] T012 [US1] Add installation/enrollment lifecycle and token-preserving registration metadata migration in `backend/internal/models/notification.go` and `backend/cmd/migrate/main.go`, preserving history and blocking old-client revival.
-- [ ] T013 [US1] Implement explicit enroll, active-only refresh and scoped idempotent revoke in `backend/internal/services/notification_service.go` and `backend/internal/handlers/notifications.go`; distinguish revoked registration from missing device and retain token privacy.
-- [ ] T014 [US1] Update `frontend/src/services/api.ts`, `frontend/src/services/notifications.ts` and `frontend/src/services/firebase.ts` for installation identity, successful server registration, scoped revoke and Firebase token cleanup.
-- [ ] T015 [US1] Replace master/category controls with device setup in `frontend/src/components/notifications/NotificationSettings.tsx` and `frontend/src/components/notifications/PushNotifications.tsx`; coordinate tabs and permit silent refresh only for active enrollments.
-- [ ] T016 [US1] Preserve registration on ordinary logout and revoke the former account’s installation on account switch in `frontend/src/context/AuthContext.tsx`; surface/retry failed removal and prevent stale refresh from rebinding the former account.
-- [ ] T017 [P] [US1] Test preservation regardless of old flags, refresh/revoke concurrency, token adoption and ownership boundaries in `backend/internal/services/notification_service_test.go` and `backend/internal/handlers/notifications_test.go`.
-- [ ] T018 [P] [US1] Test per-device disable across reload/tab/sign-in/account-switch and blocked/unsupported setup in `frontend/src/components/notifications/NotificationSettings.test.tsx`, `frontend/src/components/notifications/PushNotifications.test.tsx` and `frontend/e2e/push-enablement.spec.ts`.
+- [x] T012 [US1] Add installation/enrollment lifecycle and token-preserving registration metadata migration in `backend/internal/models/notification.go` and `backend/cmd/migrate/main.go`, preserving history and blocking old-client revival.
+- [x] T013 [US1] Implement explicit enroll, active-only refresh and scoped idempotent revoke in `backend/internal/services/notification_service.go` and `backend/internal/handlers/notifications.go`; distinguish revoked registration from missing device and retain token privacy.
+- [x] T014 [US1] Update `frontend/src/services/api.ts`, `frontend/src/services/notifications.ts` and `frontend/src/services/firebase.ts` for installation identity, successful server registration, scoped revoke and Firebase token cleanup.
+- [x] T015 [US1] Replace master/category controls with device setup in `frontend/src/components/notifications/NotificationSettings.tsx` and `frontend/src/components/notifications/PushNotifications.tsx`; coordinate tabs and permit silent refresh only for active enrollments.
+- [x] T016 [US1] Preserve registration on ordinary logout and revoke the former account’s installation on account switch in `frontend/src/context/AuthContext.tsx`; surface/retry failed removal and prevent stale refresh from rebinding the former account.
+- [x] T017 [P] [US1] Test preservation regardless of old flags, refresh/revoke concurrency, token adoption and ownership boundaries in `backend/internal/services/notification_service_test.go` and `backend/internal/handlers/notifications_test.go`.
+- [x] T018 [P] [US1] Test per-device disable across reload/tab/sign-in/account-switch and blocked/unsupported setup in `frontend/src/components/notifications/NotificationSettings.test.tsx`, `frontend/src/components/notifications/PushNotifications.test.tsx` and `frontend/e2e/push-enablement.spec.ts`.
 
 ## Release 2: US6 — Retire waitlist emission
 
-- [ ] T019 [US6] Remove waitlist notification generation/notifier wiring from `backend/internal/services/rsvp_service.go` and `backend/cmd/server/main.go`, retaining promotions/locks/admin exceptions and historical type readability in `backend/internal/models/notification.go`.
-- [ ] T020 [P] [US6] Update waitlist tests for no notification side effects while retaining promotion/concurrency assertions in `backend/internal/services/rsvp_service_test.go` and constructor/helper wiring in `backend/internal/services/main_test.go`.
+- [x] T019 [US6] Remove waitlist notification generation/notifier wiring from `backend/internal/services/rsvp_service.go` and `backend/cmd/server/main.go`, retaining promotions/locks/admin exceptions and historical type readability in `backend/internal/models/notification.go`.
+- [x] T020 [P] [US6] Update waitlist tests for no notification side effects while retaining promotion/concurrency assertions in `backend/internal/services/rsvp_service_test.go` and constructor/helper wiring in `backend/internal/services/main_test.go`.
 
 ## Release 3: Durable delivery foundation
 

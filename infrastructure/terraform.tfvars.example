@@ -4,15 +4,15 @@ region     = "australia-southeast1"
 
 # GitHub (for Workload Identity Federation)
 github_org  = "your-github-org"
-github_repo = "weekday-masters"
+github_repo = "rally"
 
 # Firebase
 firebase_project_id = "your-firebase-project-id"
-firebase_site_id    = "rally-club"
+firebase_site_id    = "rally-club-app"
 
 # Cloud Run
-backend_service_name   = "rally-api"
-artifact_registry_repo = "weekday-masters"
+backend_service_name   = "rally-club-api"
+artifact_registry_repo = "rally-club-api-registry"
 
 # Workload Identity Federation (defaults are fine for most setups)
 # wif_pool_id     = "github-actions-pool"

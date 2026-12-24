@@ -70,7 +70,6 @@ func run() (runErr error) {
 	// Initialize notifications independently of RSVP capacity and waitlist promotion.
 	notificationService := services.NewNotificationService(services.NotificationConfig{
 		Disabled:            cfg.NotificationsDisabled,
-		DisabledAllowEmail:  cfg.NotificationsDisabledAllowEmail,
 		FirebaseCredentials: cfg.FirebaseCredentials,
 		FirebaseProjectID:   cfg.FirebaseProjectID,
 		FrontendURL:         cfg.FrontendURL,

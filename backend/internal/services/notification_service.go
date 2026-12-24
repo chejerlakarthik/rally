@@ -26,11 +26,10 @@ type pushClient interface {
 }
 
 type NotificationService struct {
-	disabled           bool
-	disabledAllowEmail string
-	fcmClient          pushClient
-	frontendURL        string
-	fcmEnabled         bool
+	disabled    bool
+	fcmClient   pushClient
+	frontendURL string
+	fcmEnabled  bool
 }
 
 const BalanceNudgeCooldown = 24 * time.Hour
@@ -77,7 +76,6 @@ type PushTestResult struct {
 
 type NotificationConfig struct {
 	Disabled            bool
-	DisabledAllowEmail  string
 	FirebaseCredentials string
 	FirebaseProjectID   string
 	SendGridAPIKey      string
@@ -90,9 +88,8 @@ type NotificationConfig struct {
 // Cloud Run uses Application Default Credentials; local callers may supply JSON.
 func NewNotificationService(cfg NotificationConfig) *NotificationService {
 	service := &NotificationService{
-		disabled:           cfg.Disabled,
-		disabledAllowEmail: strings.TrimSpace(cfg.DisabledAllowEmail),
-		frontendURL:        cfg.FrontendURL,
+		disabled:    cfg.Disabled,
+		frontendURL: cfg.FrontendURL,
 	}
 
 	// An explicit project enables ADC without requiring a private key in Cloud Run.

@@ -17,19 +17,19 @@ variable "github_org" {
 variable "github_repo" {
   description = "GitHub repository name"
   type        = string
-  default     = "weekday-masters"
+  default     = "rally"
 }
 
 variable "backend_service_name" {
   description = "Cloud Run service name for the backend"
   type        = string
-  default     = "rally-api"
+  default     = "rally-club-api"
 }
 
 variable "artifact_registry_repo" {
   description = "Artifact Registry repository name"
   type        = string
-  default     = "weekday-masters"
+  default     = "rally-club-api-registry"
 }
 
 variable "firebase_project_id" {
@@ -40,7 +40,7 @@ variable "firebase_project_id" {
 variable "firebase_site_id" {
   description = "Firebase Hosting site ID"
   type        = string
-  default     = "rally-club"
+  default     = "rally-club-app"
 }
 
 variable "wif_pool_id" {
