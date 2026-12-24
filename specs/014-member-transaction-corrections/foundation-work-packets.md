@@ -176,20 +176,31 @@ covering the auth0_id lock upgrade and retained account identity. No RSVP atomic
 refactor yet.
 **Check:** F002 service tests plus existing registration/invitation/membership tests.
 
-**Status (KAR-12, 2026-12-24): partly delivered.** Done: advisory guard
-724359682 (`lockAdminRoster`) taken after table intent and before the user lock by
-UpdateUserRole, UpdateMemberDetails role edits and RemoveMember; both role routes
-share `roleChange` (last-admin guard, approved-only promotion) inside
-`changeMemberFields`; the admin count runs through the transaction; role and removal
-writes update only their own columns. Tests: `TestFoundationF002...` in
-backend/internal/services/admin_roster_guard_test.go and
-backend/internal/handlers/last_admin_test.go. Operator recovery is in DEPLOY.md,
-"Recover a club with no admin".
-Still open: ApproveJoinRequest, RejectJoinRequest, ReinstateMember and adoptInvite
-still read without a row lock and Save the whole row, so a stale join decision or
-invite claim can still restore an old role or status; their account creation is not
-in the caller transaction; the invite-claim-versus-settlement regression is not
-written. RemoveMember's balance read and RSVP release remain F006.
+**Status (KAR-12, 2026-12-24): partly delivered.** Done:
+- Advisory guard 724359682 (`lockAdminRoster`), taken after table intent and before
+  the user lock by UpdateUserRole, UpdateMemberDetails role edits and RemoveMember.
+  Both role routes share `roleChange` (last-admin guard, approved-only promotion)
+  inside `changeMemberFields`. The admin count runs through the transaction.
+- No user write saves a whole row. ApproveJoinRequest, RejectJoinRequest,
+  ReinstateMember and adoptInvite each issue one conditional update of their own
+  columns (`writeMemberColumns`): approve and reject only while still pending,
+  reinstate only while still removed, adoption only while the invite placeholder
+  read is still on the row. A stale decision is refused and a second claim gets
+  ErrEmailAlreadyLinked. Adoption writes role/status only in the ADMIN_EMAIL branch.
+  None of the four can act on an approved admin, so none takes the guard.
+- Tests: `TestFoundationF002...` in backend/internal/services/admin_roster_guard_test.go
+  and backend/internal/handlers/last_admin_test.go. Operator recovery is in DEPLOY.md,
+  "Recover a club with no admin".
+
+Still open:
+- Account creation for approval, reinstatement and adoption still runs after the
+  status write, outside its transaction (no caller-tx account-ensure helper yet).
+- Adoption does not take table intent or lock the player account before its
+  auth0_id update. It holds no other lock during that single statement, but the
+  invite-claim-versus-settlement regression on PostgreSQL 16 is not written.
+- Adoption decides the ADMIN_EMAIL branch from the email it read, not from a
+  locked row.
+- RemoveMember's balance read and RSVP release remain F006.
 
 <a id="f003"></a>
 ## F003 — Normal RSVP target membership lock
