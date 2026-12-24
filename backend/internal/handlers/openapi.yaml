@@ -148,7 +148,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/RosterMember"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -677,7 +677,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/MemberDetail"
+                  $ref: "#/components/schemas/AdminMemberDetail"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -696,7 +696,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -717,7 +717,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -774,7 +774,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -809,7 +809,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -840,7 +840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1005,7 +1005,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1034,7 +1034,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MemberDetail"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -3311,9 +3311,37 @@ components:
           type: string
           format: date-time
 
-    AdminMember:
+    RosterMember:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          properties:
+            membership_status:
+              type: string
+              enum: [approved]
+              deprecated: true
+              description: >
+                Always `approved`. Present on the roster only, for clients older
+                than the KAR-15 release, and will be removed.
+
+    AdminMemberDetail:
       allOf:
         - $ref: "#/components/schemas/MemberDetail"
+        - type: object
+          properties:
+            auth0_id:
+              type: string
+              enum: ["", "invite:pending"]
+              deprecated: true
+              description: >
+                Never the identity-provider subject. `invite:pending` when the
+                member has not signed in, otherwise empty. Present for clients
+                older than the KAR-15 release, and will be removed. Read
+                `has_signed_in`.
+
+    AdminMember:
+      allOf:
+        - $ref: "#/components/schemas/AdminMemberDetail"
         - type: object
           properties:
             push_device_count:

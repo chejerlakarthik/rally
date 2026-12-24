@@ -268,3 +268,39 @@ func TestPublicDisplayName_NeverFallsBackToAnAddress(t *testing.T) {
 		}
 	}
 }
+
+// The auth0_id key survives on admin member management for old clients only,
+// and must never carry the subject.
+func TestAdminDetail_LegacyAuth0IDIsAPlaceholderNeverTheSubject(t *testing.T) {
+	signedIn := User{Auth0ID: "google-oauth2|12345", Name: "Jo Bloggs"}
+	raw, _ := json.Marshal(signedIn.AdminDetail())
+	if !strings.Contains(string(raw), `"auth0_id":""`) || strings.Contains(string(raw), "12345") {
+		t.Errorf("signed-in member: %s", raw)
+	}
+	invited := User{Auth0ID: NewInvitePlaceholder(), Name: "New Member"}
+	raw, _ = json.Marshal(invited.AdminDetail())
+	if !strings.Contains(string(raw), `"auth0_id":"invite:pending"`) || strings.Contains(string(raw), invited.Auth0ID) {
+		t.Errorf("invited member: %s", raw)
+	}
+	// What the old frontend does with it: auth0_id.startsWith("invite:").
+	if !strings.HasPrefix(LegacyInvitePlaceholder, InvitePlaceholderPrefix) {
+		t.Error("the placeholder no longer reads as an unclaimed invite to old clients")
+	}
+	for _, wanted := range []string{`"email"`, `"has_signed_in":false`, `"membership_status"`} {
+		if !strings.Contains(string(raw), wanted) {
+			t.Errorf("admin detail lost %s: %s", wanted, raw)
+		}
+	}
+}
+
+func TestRoster_AddsApprovedStatusWithoutChangingTheNestedShape(t *testing.T) {
+	user := User{ID: uuid.New(), Name: "Jo Bloggs", Email: "jo@example.com", MembershipStatus: MembershipApproved}
+	raw, _ := json.Marshal(Roster([]User{user}))
+	if !strings.Contains(string(raw), `"membership_status":"approved"`) || strings.Contains(string(raw), "jo@example.com") {
+		t.Errorf("roster row: %s", raw)
+	}
+	nested, _ := json.Marshal(RSVP{User: &user})
+	if strings.Contains(string(nested), "membership_status") {
+		t.Errorf("a nested member carries membership_status: %s", nested)
+	}
+}

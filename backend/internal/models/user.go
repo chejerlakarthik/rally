@@ -132,11 +132,61 @@ func (u User) Detail() MemberDetail {
 	}
 }
 
-// Details converts a list for an admin roster.
-func Details(users []User) []MemberDetail {
-	out := make([]MemberDetail, len(users))
+// LegacyInvitePlaceholder is the fixed value AdminMemberDetail sends as
+// auth0_id for a member who has not signed in. It identifies nobody.
+const LegacyInvitePlaceholder = InvitePlaceholderPrefix + "pending"
+
+// AdminMemberDetail is MemberDetail as admin member management returns it.
+//
+// COMPATIBILITY SHIM, for clients older than the KAR-15 release only. That
+// frontend decides "has not signed in" with auth0_id.startsWith("invite:") and
+// throws when the key is missing, which blanks the admin members page. So the
+// key stays, but it never carries the real subject: it is LegacyInvitePlaceholder
+// for an unclaimed invite and empty otherwise. Current clients read
+// has_signed_in. Remove LegacyAuth0ID, and this type with it, once the frontend
+// from the KAR-15 change has been live for a release.
+type AdminMemberDetail struct {
+	MemberDetail
+	LegacyAuth0ID string `json:"auth0_id"`
+}
+
+// AdminDetail is the full record for admin member management.
+func (u User) AdminDetail() AdminMemberDetail {
+	detail := AdminMemberDetail{MemberDetail: u.Detail()}
+	if !detail.HasSignedIn {
+		detail.LegacyAuth0ID = LegacyInvitePlaceholder
+	}
+	return detail
+}
+
+// AdminDetails converts a list for an admin roster.
+func AdminDetails(users []User) []AdminMemberDetail {
+	out := make([]AdminMemberDetail, len(users))
 	for i, user := range users {
-		out[i] = user.Detail()
+		out[i] = user.AdminDetail()
+	}
+	return out
+}
+
+// RosterMember is one row of the approved-member roster (GET /api/users).
+//
+// COMPATIBILITY SHIM, for clients older than the KAR-15 release only. That
+// frontend filters the roster with membership_status === "approved" and shows
+// an empty player list without it. The roster holds approved members only, so
+// the value is constant and says nothing new. It is on this route alone, never
+// on the public encoding of a nested member. Remove MembershipStatus, and this
+// type with it, once the frontend from the KAR-15 change has been live for a
+// release.
+type RosterMember struct {
+	PublicMember
+	MembershipStatus MembershipStatus `json:"membership_status"`
+}
+
+// Roster converts approved members for GET /api/users.
+func Roster(approved []User) []RosterMember {
+	out := make([]RosterMember, len(approved))
+	for i, user := range approved {
+		out[i] = RosterMember{PublicMember: user.Public(), MembershipStatus: MembershipApproved}
 	}
 	return out
 }

@@ -47,9 +47,9 @@ func (s *UserService) MemberPushStatus(id uuid.UUID) (*MemberPushStatus, error) 
 
 // AdminMember is the admin roll's row: the full member record, contact data
 // included, plus a registration summary (not browser permission or delivery
-// status). It embeds MemberDetail, never models.User, whose JSON is public-only.
+// status). It embeds AdminMemberDetail, never models.User, whose JSON is public-only.
 type AdminMember struct {
-	models.MemberDetail
+	models.AdminMemberDetail
 	PushDeviceCount int64 `json:"push_device_count"`
 }
 
@@ -82,7 +82,7 @@ func (s *UserService) ListMembersWithPushSummary() ([]AdminMember, error) {
 		byUser[count.UserID] = count.DeviceCount
 	}
 	for i, user := range users {
-		result[i] = AdminMember{MemberDetail: user.Detail(), PushDeviceCount: byUser[user.ID]}
+		result[i] = AdminMember{AdminMemberDetail: user.AdminDetail(), PushDeviceCount: byUser[user.ID]}
 	}
 	return result, nil
 }

@@ -4,15 +4,17 @@ import type { PublicMember, User } from '../types';
  * What the club calls a member: the nickname they chose, otherwise their first
  * name.
  *
- * The server computes this as `display_name`, and that value wins when it is
- * present. The local rule covers records built in the browser, such as an edit
- * form. It must stay in step with `models.User.DisplayName` on the backend,
- * which names ledger accounts and settlement lines by the same rule. Otherwise
- * one person appears under two names on the same screen.
+ * Must stay in step with `models.User.DisplayName` on the backend, which names
+ * ledger accounts and settlement lines by the same rule. Otherwise one person
+ * appears under two names on the same screen.
+ *
+ * The rule is applied here, to the name and nickname in hand, so a record edited
+ * in the browser shows its new name at once. The server's `display_name` is the
+ * fallback for a member with neither: it is never an email address.
  */
 export function displayName(user?: Pick<PublicMember, 'name' | 'nickname' | 'display_name'> | null): string {
   if (!user) return '';
-  return user.display_name?.trim() || user.nickname?.trim() || firstName(user.name);
+  return user.nickname?.trim() || firstName(user.name) || user.display_name?.trim() || '';
 }
 
 /**

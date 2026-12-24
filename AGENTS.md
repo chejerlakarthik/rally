@@ -232,7 +232,10 @@ which is for the caller's own record (`/users/me`, `/auth/callback`) and admin m
 The Auth0 subject is never returned; `has_signed_in` replaces it. Never embed `models.User` in a
 response struct: its `MarshalJSON` is promoted and replaces the outer encoding.
 `handlers/member_data_exposure_test.go` calls every mounted GET route and fails on an unclassified
-one, so classify each new GET route there.
+one, so classify each new GET route there. Two fields exist only for clients older than the
+KAR-15 release and can go once that frontend has been live for a release: `auth0_id` on admin
+member management (always `""` or `invite:pending`, never the subject) and
+`membership_status: "approved"` on the `GET /api/users` roster items.
 
 **Display names**: `User.DisplayName()` — the nickname a member chose, else their **first name**
 — is what should reach a screen; the full `Name` is for identifying them. Members set their own

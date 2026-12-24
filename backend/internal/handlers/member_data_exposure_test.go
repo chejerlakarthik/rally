@@ -288,10 +288,15 @@ var adminReads = map[string]struct {
 	"/api/admin/position/integrity":  {routeProbe{urls: fixed("/api/admin/position/integrity")}, false},
 }
 
-// jsonKeys collects every object key in a JSON document, at any depth.
-func jsonKeys(t *testing.T, body []byte) map[string]bool {
+// legacyAuth0IDRoutes are the admin lists that keep an auth0_id key for clients
+// older than the KAR-15 release. See models.AdminMemberDetail.
+var legacyAuth0IDRoutes = map[string]bool{"/api/admin/users": true, "/api/admin/join-requests": true}
+
+// jsonKeys collects every object key in a JSON document, at any depth, with
+// the values found under it.
+func jsonKeys(t *testing.T, body []byte) map[string][]any {
 	t.Helper()
-	keys := map[string]bool{}
+	keys := map[string][]any{}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return keys
 	}
@@ -304,7 +309,7 @@ func jsonKeys(t *testing.T, body []byte) map[string]bool {
 		switch node := v.(type) {
 		case map[string]any:
 			for k, child := range node {
-				keys[k] = true
+				keys[k] = append(keys[k], child)
 				walk(child)
 			}
 		case []any:
@@ -328,7 +333,7 @@ func (s *exposureScenario) exposures(t *testing.T, body []byte, allowedKeys []st
 	var found []string
 	keys := jsonKeys(t, body)
 	for _, key := range contactKeys {
-		if keys[key] && !allowed[key] {
+		if _, present := keys[key]; present && !allowed[key] {
 			found = append(found, "key "+key)
 		}
 	}
@@ -388,6 +393,11 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 				}
 				if found := s.exposures(t, res.Body, nil, nil); len(found) > 0 {
 					t.Errorf("LEAK GET %s (%s): %s", path, url, strings.Join(found, "; "))
+				}
+				// The old-client shim puts membership_status on the roster and
+				// nowhere else a member can read.
+				if _, present := jsonKeys(t, res.Body)["membership_status"]; present && path != "/api/users" {
+					t.Errorf("GET %s (%s): membership_status is permitted on /api/users only", path, url)
 				}
 			}
 			if probe.mentionsVictim {
@@ -469,6 +479,17 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 						allowedValues = append(allowedValues, m.email, m.phone)
 					}
 				}
+				// The old-client shim keeps an auth0_id key on the two member
+				// lists. It may hold the fixed placeholder or nothing, never a
+				// subject: the sentinel scan below still covers every real one.
+				if legacyAuth0IDRoutes[path] {
+					allowedKeys = append(allowedKeys, "auth0_id")
+					for _, value := range jsonKeys(t, res.Body)["auth0_id"] {
+						if value != "" && value != models.LegacyInvitePlaceholder {
+							t.Errorf("LEAK GET %s as admin: auth0_id carries %v", path, value)
+						}
+					}
+				}
 				if found := s.exposures(t, res.Body, allowedKeys, allowedValues); len(found) > 0 {
 					t.Errorf("LEAK GET %s as admin (%s): %s", path, url, strings.Join(found, "; "))
 				}
@@ -482,6 +503,7 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 			Email       string    `json:"email"`
 			PhoneNumber string    `json:"phone_number"`
 			HasSignedIn *bool     `json:"has_signed_in"`
+			Auth0ID     *string   `json:"auth0_id"`
 		}
 		find := func(list []member, want sentinelMember) member {
 			t.Helper()
@@ -504,6 +526,13 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 			if got.HasSignedIn == nil || *got.HasSignedIn != want.user.HasSignedIn() {
 				t.Errorf("/api/admin/users: %s has_signed_in = %v, want %v", want.user.Name, got.HasSignedIn, want.user.HasSignedIn())
 			}
+			legacy := ""
+			if !want.user.HasSignedIn() {
+				legacy = models.LegacyInvitePlaceholder
+			}
+			if got.Auth0ID == nil || *got.Auth0ID != legacy {
+				t.Errorf("/api/admin/users: %s auth0_id = %v, want the old-client placeholder %q", want.user.Name, got.Auth0ID, legacy)
+			}
 		}
 
 		var requests []member
@@ -518,6 +547,30 @@ func TestMemberReads_NeverCarryContactDataOrIdentitySubjects(t *testing.T) {
 			expect(http.StatusOK).decode(&updated)
 		if updated.Email != s.victim.email || updated.PhoneNumber != s.victim.phone {
 			t.Errorf("PUT /api/admin/users/:id: email %q phone %q", updated.Email, updated.PhoneNumber)
+		}
+		if updated.Auth0ID == nil || *updated.Auth0ID != "" {
+			t.Errorf("PUT /api/admin/users/:id: auth0_id = %v, want an empty string for a signed-in member", updated.Auth0ID)
+		}
+	})
+
+	t.Run("old-client shim: the roster marks every row approved, and only the roster", func(t *testing.T) {
+		var roster []map[string]any
+		h.as(s.caller.user).get("/api/users").expect(http.StatusOK).decode(&roster)
+		if len(roster) == 0 {
+			t.Fatal("empty roster")
+		}
+		for _, row := range roster {
+			if row["membership_status"] != "approved" {
+				t.Errorf("/api/users: membership_status = %v for %v, want approved", row["membership_status"], row["name"])
+			}
+			if len(row) != 6 {
+				t.Errorf("/api/users: row has keys beyond the public shape and the shim: %v", row)
+			}
+		}
+		// The caller's own record never needed the key and does not get it.
+		me := h.as(s.caller.user).get("/api/users/me").expect(http.StatusOK)
+		if _, present := jsonKeys(t, me.Body)["auth0_id"]; present {
+			t.Error("/api/users/me carries an auth0_id key")
 		}
 	})
 }

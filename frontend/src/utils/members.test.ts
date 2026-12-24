@@ -6,8 +6,12 @@ describe('displayName', () => {
     expect(displayName({ name: 'Priya Raman', nickname: 'Pri' })).toBe('Pri');
   });
 
-  it("uses the server's display name when it sends one", () => {
-    expect(displayName({ name: 'Priya Raman', nickname: '', display_name: 'Member' })).toBe('Member');
+  it("uses the server's display name for a member with no name or nickname", () => {
+    expect(displayName({ name: '', nickname: '', display_name: 'Member' })).toBe('Member');
+  });
+
+  it('follows an edited nickname even when the display name in hand is older', () => {
+    expect(displayName({ name: 'Priya Raman', nickname: 'Ace', display_name: 'Priya' })).toBe('Ace');
   });
 
   it('falls back to the first name, which is what people are called courtside', () => {
