@@ -52,6 +52,10 @@ export function usePagedLoad<T>(
   const latestRead = useRef(readPage);
   const latestKey = useRef(key);
   const readingKey = useRef<unknown>(NOT_READING);
+  // Rows read by later pages, counted the moment a reply arrives. `offset`
+  // below only moves on the next render, and a call made before that render
+  // must not read the same page again.
+  const laterRows = useRef<{ key: unknown; count: number }>({ key, count: 0 });
   useEffect(() => {
     latestRead.current = readPage;
     latestKey.current = key;
@@ -59,7 +63,8 @@ export function usePagedLoad<T>(
 
   const firstPage = first.data;
   const total = later.total ?? firstPage?.total ?? 0;
-  const offset = (firstPage?.items.length ?? 0) + later.fetched;
+  const firstPageSize = firstPage?.items.length ?? 0;
+  const offset = firstPageSize + later.fetched;
   const hasMore = firstPage !== undefined && !later.ended && offset < total;
 
   const items = useMemo(() => {
@@ -81,8 +86,10 @@ export function usePagedLoad<T>(
     const forThisList = (previous: LaterPages<T>) => (previous.key === key ? previous : noLaterPages<T>(key));
     setStored((previous) => ({ ...forThisList(previous), error: null, isLoading: true }));
     try {
-      const page = await latestRead.current(offset);
+      if (laterRows.current.key !== key) laterRows.current = { key, count: 0 };
+      const page = await latestRead.current(firstPageSize + laterRows.current.count);
       if (latestKey.current !== key) return;
+      laterRows.current.count += page.items.length;
       setStored((previous) => {
         const base = forThisList(previous);
         return {
@@ -102,11 +109,12 @@ export function usePagedLoad<T>(
     } finally {
       if (readingKey.current === key) readingKey.current = NOT_READING;
     }
-  }, [hasMore, key, offset]);
+  }, [hasMore, key, firstPageSize]);
 
   const reloadFirst = first.reload;
   const reload = useCallback(async () => {
     setStored(noLaterPages(latestKey.current));
+    laterRows.current = { key: latestKey.current, count: 0 };
     await reloadFirst();
   }, [reloadFirst]);
 

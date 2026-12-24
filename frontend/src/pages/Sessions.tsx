@@ -232,7 +232,7 @@ export default function Sessions() {
                   className="btn-outline w-full"
                   onClick={loadMore}
                   aria-disabled={history.isLoadingMore}
-                  aria-label="Load more sessions"
+                  aria-label={history.isLoadingMore ? 'Loading more sessions' : 'Load more sessions'}
                 >
                   {history.isLoadingMore ? 'Loading…' : 'Load more'}
                 </button>

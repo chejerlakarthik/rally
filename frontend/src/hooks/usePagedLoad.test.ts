@@ -69,6 +69,20 @@ describe('usePagedLoad', () => {
     expect(result.current.items).toHaveLength(4);
   });
 
+  it('reads the following page when called again before the next render', async () => {
+    const read = server(7, 2);
+    const { result } = renderHook(() => usePagedLoad(read, idOf));
+    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    const beforeRender = result.current.loadMore;
+    await act(async () => {
+      await beforeRender();
+      await beforeRender();
+    });
+    expect(read.mock.calls.map(([offset]) => offset)).toEqual([0, 2, 4]);
+    expect(result.current.items).toHaveLength(6);
+    expect(result.current.hasMore).toBe(true);
+  });
+
   it('shows a row once when a later page repeats it', async () => {
     // A session that finishes between two reads moves every older row down one place.
     const read = vi.fn()
