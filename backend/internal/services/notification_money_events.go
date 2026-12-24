@@ -46,7 +46,7 @@ func balanceWithin(tx *gorm.DB, userID uuid.UUID) (int64, error) {
 	return balance, err
 }
 
-func (s *SettlementService) queueChargesWithin(tx *gorm.DB, session models.Session, record models.Settlement, lines []ChargeLineView, reversal *models.Transaction) error {
+func (s *SettlementService) queueChargesWithin(tx *gorm.DB, session models.Session, record models.Settlement, lines []ChargeLineView, reversal *models.Transaction, reason string) error {
 	charged := map[uuid.UUID]int64{}
 	for _, line := range lines {
 		charged[line.UserID] += line.AmountCents
@@ -76,6 +76,7 @@ func (s *SettlementService) queueChargesWithin(tx *gorm.DB, session models.Sessi
 			data["type"] = string(kind)
 			data["source"] = "session_charge_reversal"
 			data["reversal_transaction_id"] = reversal.ID.String()
+			body += reasonSuffix(reason)
 		}
 		if warning := BalanceWarning(balance); warning != "" {
 			body += " " + warning

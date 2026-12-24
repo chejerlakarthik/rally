@@ -45,7 +45,7 @@ func TestExpenseHourlyShuttleValueRounding(t *testing.T) {
 			count := 1
 			p, _, err := f.settlement.cost(f.session.ID, rates{actualShuttles: &count, baseHours: 2, extraHours: 1}, []LineInput{
 				{UserID: stayer.ID, InBase: true, InExtra: true}, {UserID: leaver.ID, InBase: true},
-			}, money.Stock{Units: 1, ValueCents: tc.value})
+			}, money.Stock{Units: 1, ValueCents: tc.value}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

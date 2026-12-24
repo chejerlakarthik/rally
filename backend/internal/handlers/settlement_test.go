@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
@@ -345,7 +346,8 @@ func TestHistoricalSettlementQueryKeepsOriginalAfterReversal(t *testing.T) {
 	}
 	body := map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}
 	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated).decode(&first)
-	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", nil).expect(http.StatusCreated)
+	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", nil).expect(http.StatusBadRequest)
+	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{"reason": "wrong night"}).expect(http.StatusCreated)
 	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated)
 	var original services.SettlementView
 	path := "/api/sessions/" + session.ID.String() + "/settlement?settlement_id=" + first.Settlement.ID.String()
@@ -371,7 +373,7 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 		expect(http.StatusCreated).decode(&created)
 	var inverse models.Transaction
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
-		map[string]any{"description": "wrong attendance"}).expect(http.StatusCreated).decode(&inverse)
+		map[string]any{"reason": "wrong attendance", "request_id": uuid.NewString()}).expect(http.StatusCreated).decode(&inverse)
 	if inverse.ReversesTransactionID == nil || *inverse.ReversesTransactionID != created.Settlement.TransactionID {
 		t.Fatalf("missing original link: %+v", inverse)
 	}
@@ -382,21 +384,27 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 	if reversed.ReversedAt == nil || reversed.ReversedBy == nil || *reversed.ReversedBy != admin.ID {
 		t.Fatalf("generic reversal did not mark settlement reversed: %+v", reversed)
 	}
-	body := h.as(admin).post(fmt.Sprintf("/api/admin/settlements/%s/reverse", created.Settlement.ID), nil).
+	if inverse.CorrectionReason != "wrong attendance" || inverse.MoneyOperationID == nil {
+		t.Fatalf("reversal lost its reason or operation: %+v", inverse)
+	}
+	body := h.as(admin).post(fmt.Sprintf("/api/admin/settlements/%s/reverse", created.Settlement.ID), map[string]any{"reason": "again"}).
 		expect(http.StatusConflict).ledgerError()
 	if body.Code != "transaction_already_reversed" {
 		t.Fatalf("unexpected duplicate code: %s", body.Code)
 	}
-	body = h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", inverse.ID), nil).
+	body = h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", inverse.ID), map[string]any{"reason": "again", "request_id": uuid.NewString()}).
 		expect(http.StatusUnprocessableEntity).ledgerError()
-	if body.Code != "reversal_not_allowed" {
+	if body.Code != "not_correctable" {
 		t.Fatalf("unexpected inverse reversal code: %s", body.Code)
 	}
 	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
 		expect(http.StatusCreated)
 	// An old transaction must not undo the newly settled version.
-	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID), nil).
-		expect(http.StatusConflict)
+	body = h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID), map[string]any{"reason": "again", "request_id": uuid.NewString()}).
+		expect(http.StatusConflict).ledgerError()
+	if body.Code != "not_current" {
+		t.Fatalf("unexpected stale reversal code: %s", body.Code)
+	}
 	var live int64
 	if err := database.DB.Model(&models.Settlement{}).Where("session_id = ? AND reversed_at IS NULL", session.ID).Count(&live).Error; err != nil || live != 1 {
 		t.Fatalf("live settlements = %d: %v", live, err)
@@ -427,7 +435,7 @@ func TestReversalRoutesRequireApprovedAdmin(t *testing.T) {
 		{makeUser(t, models.RoleAdmin, models.MembershipRemoved), http.StatusForbidden},
 	} {
 		for _, path := range paths {
-			h.as(actor.user).post(path, map[string]any{"description": "not authorized"}).expect(actor.want)
+			h.as(actor.user).post(path, map[string]any{"reason": "not authorized", "request_id": uuid.NewString()}).expect(actor.want)
 		}
 	}
 	var inverses int64
