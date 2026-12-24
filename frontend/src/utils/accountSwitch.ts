@@ -1,8 +1,10 @@
 // A member on the pending screen who signed in with the wrong Google account
 // has to leave through Auth0's logout, which is a full redirect back to the
-// sign-in page. This one-use marker survives that redirect, so the sign-in page
-// can open Google's account chooser instead of silently reusing the account
-// the browser is already signed in to.
+// sign-in page. This marker survives that redirect, so the next press of the
+// sign-in button can ask Google for its account chooser instead of silently
+// reusing the account the browser is already signed in to. It is only ever
+// consumed by that press, never by a page mounting, so a stale marker costs at
+// most one account chooser.
 export const SWITCH_ACCOUNT_KEY = 'rally:switch-account';
 
 export function requestAccountSwitch(): void {
@@ -13,7 +15,7 @@ export function requestAccountSwitch(): void {
   }
 }
 
-/** Reads the marker and clears it, so only the next sign-in page visit acts on it. */
+/** Reads the marker and clears it. Call only from an explicit sign-in press. */
 export function takeAccountSwitchRequest(): boolean {
   try {
     const requested = sessionStorage.getItem(SWITCH_ACCOUNT_KEY) === 'true';

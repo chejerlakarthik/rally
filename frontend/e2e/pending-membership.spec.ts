@@ -43,7 +43,7 @@ test.describe('a member waiting for approval', () => {
     await page.route('**/api/users/me', route => json(route, { error: 'unavailable' }, 503));
     await page.getByRole('button', { name: 'Check status' }).click();
 
-    await expect(page.getByRole('alert')).toHaveText(/could not check your status/i);
+    await expect(page.getByRole('alert')).toHaveText('Could not check your status. Try again in a moment.');
     await expect(page.getByRole('heading', { name: 'Membership Pending' })).toBeVisible();
   });
 
@@ -52,10 +52,18 @@ test.describe('a member waiting for approval', () => {
     await expect(page.getByText(`Signed in as ${member.email}`)).toBeVisible();
     await page.getByRole('button', { name: 'Sign in with a different account' }).click();
 
-    // Signed out, then sent on to Google with the account chooser requested.
+    // Signed out. Nothing starts a sign-in until the member asks for one,
+    // in the old document or in the one the logout redirect loads.
+    const signIn = page.getByRole('button', { name: 'Sign in with Google' });
+    await expect(signIn).toBeVisible();
+    await page.waitForURL(url => url.pathname === '/' && url.search === '');
+    await expect(signIn).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem('e2e:login'))).toBeNull();
+    expect(await page.evaluate(() => sessionStorage.getItem('e2e:authenticated'))).toBeNull();
+
+    await signIn.click();
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('e2e:login')))
       .toBe(JSON.stringify({ appState: { returnTo: '/' }, authorizationParams: { connection: 'google-oauth2', prompt: 'select_account' } }));
-    expect(await page.evaluate(() => sessionStorage.getItem('e2e:authenticated'))).toBeNull();
     expect(await page.evaluate(() => sessionStorage.getItem('rally:switch-account'))).toBeNull();
   });
 });
@@ -68,6 +76,9 @@ test.describe('a member whose request was rejected', () => {
     await expect(page).toHaveURL(/\/pending$/);
     await expect(page.getByRole('heading', { name: 'Request Not Approved' })).toBeVisible();
     await expect(page.getByText('Membership Pending')).toHaveCount(0);
-    await expect(page.getByText(/contact a club admin/i)).toBeVisible();
+    await expect(page.getByText(/this app cannot change that decision/i)).toBeVisible();
+    // The status cannot change, so a check is not offered. Leaving still is.
+    await expect(page.getByRole('button', { name: 'Check status' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Sign in with a different account' })).toBeVisible();
   });
 });

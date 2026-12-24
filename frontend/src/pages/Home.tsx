@@ -15,11 +15,13 @@ export default function Home() {
   }, []);
 
   // A member who chose "Sign in with a different account" arrives here signed
-  // out. Continue to Google's account chooser so they do not have to press
-  // sign-in again. The marker is one-use, so a later visit does nothing.
-  useEffect(() => {
-    if (takeAccountSwitchRequest()) (loginWithAccountChoice || login)();
-  }, [login, loginWithAccountChoice]);
+  // out. Their next press opens Google's account chooser. Nothing is read or
+  // started when this page mounts: the route guard shows it in the old document
+  // while the Auth0 logout is still leaving, and a redirect then would race it.
+  const signIn = () => {
+    if (takeAccountSwitchRequest() && loginWithAccountChoice) loginWithAccountChoice();
+    else login();
+  };
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -43,7 +45,7 @@ export default function Home() {
             Everything your badminton club needs to organise games, track RSVPs, and stay connected.
           </p>
           <button
-            onClick={login}
+            onClick={signIn}
             className="btn-primary mt-8 px-7"
           >
             Sign in with Google

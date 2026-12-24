@@ -12,6 +12,7 @@ vi.mock('../context/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../services/api', () => ({ api: { getMe: vi.fn() } }));
 
 const logout = vi.fn();
+const login = vi.fn();
 const refreshUser = vi.fn();
 
 const jane = (membership_status: MembershipStatus) => ({
@@ -23,6 +24,7 @@ function signInAs(status: MembershipStatus | null) {
     user: status ? jane(status) : null,
     isApproved: status === 'approved',
     logout,
+    login,
     refreshUser,
   } as unknown as ReturnType<typeof useAuth>);
 }
@@ -69,7 +71,18 @@ describe('PendingApproval page states', () => {
 
     expect(screen.getByRole('heading', { name: 'Request Not Approved' })).toBeInTheDocument();
     expect(screen.queryByText('Membership Pending')).not.toBeInTheDocument();
-    expect(screen.getByText(/contact a club admin/i)).toBeInTheDocument();
+    expect(screen.getByText(/this app cannot change that decision/i)).toBeInTheDocument();
+    expect(screen.getByText(/speak to a club admin/i)).toBeInTheDocument();
+    expect(screen.queryByText(/what to do next/i)).not.toBeInTheDocument();
+  });
+
+  it('does not offer a rejected member a status check, because the status cannot change', () => {
+    signInAs('rejected');
+    renderPage();
+
+    expect(screen.queryByRole('button', { name: /check status/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /sign in with a different account/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign out$/i })).toBeInTheDocument();
   });
 
   it('tells a removed member their membership has ended', () => {
@@ -115,7 +128,9 @@ describe('PendingApproval check status', () => {
 
     await userEvent.click(checkButton());
 
-    expect(await screen.findByRole('status')).toHaveTextContent(/membership is approved/i);
+    expect(await screen.findByRole('heading', { name: 'Membership Approved' })).toBeInTheDocument();
+    expect(screen.queryByText('Membership Pending')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/membership is approved/i);
     expect(screen.getByRole('link', { name: /open the club/i })).toHaveAttribute('href', '/dashboard');
   });
 
@@ -137,33 +152,53 @@ describe('PendingApproval check status', () => {
 
     await userEvent.click(checkButton());
 
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/was not approved/i));
+    const heading = await screen.findByRole('heading', { name: 'Request Not Approved' });
+    expect(screen.getByRole('status')).toHaveTextContent(/was not approved/i);
     expect(refreshUser).toHaveBeenCalledOnce();
-    expect(await screen.findByRole('heading', { name: 'Request Not Approved' })).toBeInTheDocument();
+    // The button it was pressed from is gone, so focus moves to the new heading.
+    expect(screen.queryByRole('button', { name: /check status/i })).not.toBeInTheDocument();
+    expect(heading).toHaveFocus();
   });
 
-  it('shows a visible error when the status cannot be read', async () => {
+  it('keeps the heading and the message in step when the context refresh fails', async () => {
+    vi.mocked(api.getMe).mockResolvedValue(jane('rejected') as never);
+    // refreshUser swallows its own errors, so the context still says pending.
+    renderPage();
+
+    await userEvent.click(checkButton());
+
+    expect(await screen.findByRole('heading', { name: 'Request Not Approved' })).toBeInTheDocument();
+    expect(screen.queryByText('Membership Pending')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/was not approved/i);
+  });
+
+  it('shows a neutral, visible error when the status cannot be read', async () => {
     vi.mocked(api.getMe).mockRejectedValue(new Error('Network Error'));
     renderPage();
 
     await userEvent.click(checkButton());
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/could not check your status/i);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not check your status. Try again in a moment.');
+    expect(alert).not.toHaveTextContent(/connection/i);
+    expect(screen.queryByRole('button', { name: /sign in again/i })).not.toBeInTheDocument();
     expect(api.getMe).toHaveBeenCalledOnce();
+    expect(refreshUser).not.toHaveBeenCalled();
     expect(checkButton()).toHaveAttribute('aria-disabled', 'false');
   });
 
-  it('renews the session once and retries when the saved token has expired', async () => {
-    vi.mocked(api.getMe)
-      .mockRejectedValueOnce({ response: { status: 401 } })
-      .mockResolvedValueOnce(jane('pending') as never);
+  it('asks the member to sign in again when the server refuses the saved sign-in', async () => {
+    vi.mocked(api.getMe).mockRejectedValue({ response: { status: 401 } });
     renderPage();
 
     await userEvent.click(checkButton());
 
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/still waiting for approval/i));
-    expect(refreshUser).toHaveBeenCalledOnce();
-    expect(api.getMe).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/sign-in has expired/i);
+    // One read per press: renewal belongs to the API client, not this page.
+    expect(api.getMe).toHaveBeenCalledOnce();
+    expect(refreshUser).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /sign in again/i }));
+    expect(login).toHaveBeenCalledOnce();
   });
 
   it('ignores repeat presses while a check is in flight', async () => {

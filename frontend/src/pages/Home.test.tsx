@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Home from './Home';
 import { useAuth } from '../context/useAuth';
@@ -19,22 +19,33 @@ beforeEach(() => {
 });
 
 describe('Home page', () => {
-  it('opens the Google account chooser after a member asked to switch account', async () => {
+  it('uses the Google account chooser for the next sign-in press after a member asked to switch account', async () => {
     sessionStorage.setItem('rally:switch-account', 'true');
     render(<Home />);
 
-    await waitFor(() => expect(loginWithAccountChoice).toHaveBeenCalledOnce());
-    expect(login).not.toHaveBeenCalled();
-    // One use only: a later visit must not jump straight to Google.
-    expect(sessionStorage.getItem('rally:switch-account')).toBeNull();
-  });
-
-  it('does not start sign-in by itself on a normal visit', async () => {
-    render(<Home />);
-
+    // Showing the page starts nothing and leaves the request in place.
     expect(await screen.findByRole('heading', { name: 'Rally', level: 1 })).toBeInTheDocument();
     expect(loginWithAccountChoice).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('rally:switch-account')).toBe('true');
+
+    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    expect(loginWithAccountChoice).toHaveBeenCalledOnce();
     expect(login).not.toHaveBeenCalled();
+    // One use only: the next press is a normal sign-in.
+    expect(sessionStorage.getItem('rally:switch-account')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    expect(login).toHaveBeenCalledOnce();
+    expect(loginWithAccountChoice).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to normal sign-in when browser storage is unavailable', async () => {
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    render(<Home />);
+
+    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    getItem.mockRestore();
+    expect(login).toHaveBeenCalledOnce();
+    expect(loginWithAccountChoice).not.toHaveBeenCalled();
   });
 
   it('offers the sign-in action', async () => {
