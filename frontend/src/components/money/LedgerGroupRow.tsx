@@ -12,7 +12,7 @@ import ReverseTransaction from './ReverseTransaction';
 
 interface GroupShare {
   id: string;
-  user_id?: string;
+  user_id?: string | null;
   member_name: string;
   inactive: boolean;
   share_cents: number;
@@ -60,7 +60,8 @@ function toGroup(activity: LedgerActivityView): Group | null {
       totalCents: game.total_charged_cents,
       totalLabel: 'Total charged',
       shares: game.shares.map((share) => ({ ...share, share_cents: share.charge_cents })),
-      memberCount: game.shares.length,
+      // A member an amend removed is listed at $0 but did not play.
+      memberCount: game.shares.filter((share) => !share.former).length,
       source: game.source,
       reversed: game.reversed,
       amended: !!game.amended,

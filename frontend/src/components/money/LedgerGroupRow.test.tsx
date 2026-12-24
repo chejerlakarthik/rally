@@ -43,6 +43,15 @@ describe('Grouped game ledger', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
+  it('does not count a member an amend removed', () => {
+    const value: LedgerGameView = { ...game, shares: [
+      ...game.shares,
+      { id: 'p4', user_id: 'u4', member_name: 'Mia', inactive: false, charge_cents: 0, paid_cents: 0, amount_cents: 0, balance_after_cents: 0, former: true },
+    ] };
+    render(<LedgerList entries={[activity(value)]} showMember userId="u1" />);
+    expect(screen.getByText('3 members')).toBeInTheDocument();
+  });
+
   it('keeps all shares visible in mine mode and supports keyboard expansion', async () => {
     const user = userEvent.setup();
     render(<LedgerList entries={[activity()]} userId="u1" />);

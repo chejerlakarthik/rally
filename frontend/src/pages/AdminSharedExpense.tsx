@@ -203,8 +203,9 @@ export default function AdminSharedExpense({ amend }: { amend?: ExpenseAmend } =
       window.dispatchEvent(new Event('rally:balances-changed'));
     } catch (err) {
       const code = assistantErrorCode(err);
-      const stale = code === 'stale_preview' || code === 'preview_stale';
-      if (stale) setAmendPreview(null);
+      const stale = code === 'stale_preview';
+      // not_current: someone else amended or reversed it, so this preview can never post.
+      if (stale || code === 'not_current') setAmendPreview(null);
       setError(assistantError(err, stale ? 'The expense changed. Preview it again.' : 'Could not amend the expense. Check your connection, then confirm again.'));
     } finally { confirming.current = false; setSaving(false); }
   };

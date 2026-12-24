@@ -1,4 +1,5 @@
 import type { AmendPreview, AssetSnapshot } from '../../types';
+import { memberChanged, paidChanged } from './correction-change';
 import { formatCents } from './format';
 
 type AssetKey = 'bank' | 'court_credit' | 'shuttle_stock';
@@ -50,7 +51,7 @@ export default function AmendChanges({ preview, noun, assets }: {
 }) {
   const totalDifference = preview.new_total_cents - preview.old_total_cents;
   const snapshot = snapshots(preview.assets);
-  const unchanged = totalDifference === 0 && preview.changes.every((change) => change.old_cents === change.new_cents);
+  const unchanged = totalDifference === 0 && !preview.changes.some(memberChanged);
   const rows: Array<{ key: AssetKey; label: string; before: { cents: number; units?: number }; after: { cents: number; units?: number } }> = snapshot ? [
     { key: 'bank' as const, label: 'Club bank', before: { cents: snapshot.before.bank_cents }, after: { cents: snapshot.after.bank_cents } },
     { key: 'court_credit' as const, label: 'Court credit', before: { cents: snapshot.before.court_credit_cents }, after: { cents: snapshot.after.court_credit_cents } },
@@ -80,11 +81,18 @@ export default function AmendChanges({ preview, noun, assets }: {
               const difference = change.new_cents - change.old_cents;
               return (
                 <tr key={`${change.user_id ?? change.member_name}-${index}`}>
-                  <th scope="row" className="py-2 pr-3 text-left font-medium text-slate-700">{change.member_name}</th>
+                  <th scope="row" className="py-2 pr-3 text-left font-medium text-slate-700">
+                    {change.member_name}
+                    {paidChanged(change) && (
+                      <span className="block text-xs font-normal text-slate-500 tabular-nums">
+                        Paid {formatCents(change.old_paid_cents ?? 0)} → {formatCents(change.new_paid_cents ?? 0)}
+                      </span>
+                    )}
+                  </th>
                   <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-slate-500">{formatCents(change.old_cents)}</td>
                   <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-slate-900">{formatCents(change.new_cents)}</td>
                   <td className={`whitespace-nowrap py-2 pl-2 text-right tabular-nums ${difference === 0 ? 'text-slate-400' : 'font-semibold text-slate-900'}`}>
-                    {difference === 0 ? 'No change' : signedCents(difference)}
+                    {difference !== 0 ? signedCents(difference) : paidChanged(change) ? 'Paid changed' : 'No change'}
                   </td>
                 </tr>
               );

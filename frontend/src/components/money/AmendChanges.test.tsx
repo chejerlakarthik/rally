@@ -34,4 +34,13 @@ describe('Amend changes', () => {
     render(<AmendChanges preview={{ ...base, assets: undefined as unknown as AmendPreview['assets'] }} noun="charge" assets={['court_credit']} />);
     expect(screen.queryByText('Club assets')).not.toBeInTheDocument();
   });
+
+  it('counts a payer change as a change, and shows what the member paid', () => {
+    const changes = [{ user_id: 'u2', member_name: 'Alice', old_cents: 0, new_cents: 0, old_paid_cents: 0, new_paid_cents: 8400 }];
+    render(<AmendChanges preview={{ ...base, changes }} noun="share" assets={[]} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    const row = screen.getByRole('row', { name: /Alice/ });
+    expect(row).toHaveTextContent('Paid $0.00 → $84.00');
+    expect(row).toHaveTextContent('Paid changed');
+  });
 });

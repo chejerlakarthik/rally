@@ -94,7 +94,7 @@ export function SettlementForm({ sessionId, amend }: { sessionId?: string; amend
   const [cancelledSessionId, setCancelledSessionId] = useState<string | null>(null);
 
   const [baseSlots, setBaseSlots] = useState(0);
-  const hours = Array.from({ length: baseSlots + extraHours }, (_, i) => i + 1);
+  const hours = Array.from({ length: baseSlots + Math.ceil(extraHours) }, (_, i) => i + 1);
 
   const hasEmptyRow = lines.some(line => line.hours_played.length === 0);
 
@@ -333,6 +333,10 @@ export function SettlementForm({ sessionId, amend }: { sessionId?: string; amend
       if (apiError?.code === 'stale_preview') {
         setReviewMessage('Costs changed. Review the new amounts before amending.');
         setRevision(current => current + 1);
+      } else if (apiError?.code === 'not_current') {
+        // Someone else amended or reversed it: this version can no longer be amended.
+        setAmendPreview(null);
+        setError(apiError.message ?? 'This settlement was changed by someone else. Open it again from the ledger.');
       } else if (apiError?.code === 'shuttle_stock_short') {
         setPreview(null);
         setAmendPreview(null);

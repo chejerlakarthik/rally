@@ -309,10 +309,13 @@ export interface LedgerActivityView {
 
 /** One member's amount before and after an amend or reversal. A missing member counts as $0. */
 export interface CorrectionChange {
-  user_id?: string;
+  user_id: string;
   member_name: string;
   old_cents: number;
   new_cents: number;
+  /** What the member paid for a shared expense (the payer); 0 for everyone else and for settlements. */
+  old_paid_cents?: number;
+  new_paid_cents?: number;
 }
 
 /** One step in a chain's history, listed newest first. */
@@ -342,7 +345,8 @@ export interface LedgerExpenseView {
   shares_available: boolean;
   shares: Array<{
     id: string;
-    user_id?: string;
+    /** null for a share the server cannot tie to a member. */
+    user_id?: string | null;
     member_name: string;
     inactive: boolean;
     share_cents: number;
@@ -429,6 +433,8 @@ export interface LedgerGameView {
     amount_cents: number;
     balance_after_cents: number;
     guest_names?: string[];
+    /** Only on an earlier version: an amend removed this member, so the share is $0. */
+    former?: boolean;
   }>;
 }
 

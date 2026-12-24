@@ -92,7 +92,11 @@ export default function SessionSettlement() {
           <ReverseTransaction name={view.session.title} noun="settlement"
             buttonClassName="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-slate-600 underline sm:min-h-0"
             consequence="This undoes the settlement for every player and returns the session to awaiting settlement. Each player is notified."
-            reverse={(body) => api.reverseSettlement(view.settlement_id as string, body)}
+            // The generic route is idempotent on request_id and SHARE-locks the members;
+            // the settlement route is kept only for a view without a transaction ID.
+            reverse={(body) => view.transaction_id
+              ? api.reverseTransaction(view.transaction_id, body)
+              : api.reverseSettlement(view.settlement_id as string, body)}
             onReversed={() => {
               window.dispatchEvent(new Event('rally:balances-changed'));
               // Show the reversed settlement by its ID: the session itself is now unsettled.

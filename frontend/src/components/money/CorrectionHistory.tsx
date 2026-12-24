@@ -1,5 +1,6 @@
 import { formatInTimeZone } from 'date-fns-tz';
 import type { CorrectionHistoryItem } from '../../types';
+import { memberChanged, paidChanged } from './correction-change';
 import { formatCents } from './format';
 
 /**
@@ -14,7 +15,7 @@ export default function CorrectionHistory({ history, className = '' }: { history
       <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">History</h4>
       <ol className="space-y-3">
         {items.map((item, index) => {
-          const changed = item.changes.filter((change) => change.old_cents !== change.new_cents);
+          const changed = item.changes.filter(memberChanged);
           return (
             <li key={`${item.recorded_at}-${index}`} className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-600">
               <p className="text-slate-800">
@@ -24,7 +25,12 @@ export default function CorrectionHistory({ history, className = '' }: { history
               </p>
               <p className="mt-1 tabular-nums">Total {formatCents(item.old_total_cents)} → {formatCents(item.new_total_cents ?? 0)}</p>
               {changed.length > 0 && <p className="mt-1 break-words tabular-nums">
-                {changed.map((change) => `${change.member_name} ${formatCents(change.old_cents)} → ${formatCents(change.new_cents)}`).join(' · ')}
+                {changed.map((change) => {
+                  const share = `${change.member_name} ${formatCents(change.old_cents)} → ${formatCents(change.new_cents)}`;
+                  return paidChanged(change)
+                    ? `${share} (paid ${formatCents(change.old_paid_cents ?? 0)} → ${formatCents(change.new_paid_cents ?? 0)})`
+                    : share;
+                }).join(' · ')}
               </p>}
             </li>
           );

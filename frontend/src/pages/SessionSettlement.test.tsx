@@ -7,7 +7,7 @@ import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 import type { SettlementView } from '../types';
 
-vi.mock('../services/api', () => ({ api: { getSessionSettlement: vi.fn(), reverseSettlement: vi.fn() } }));
+vi.mock('../services/api', () => ({ api: { getSessionSettlement: vi.fn(), reverseSettlement: vi.fn(), reverseTransaction: vi.fn() } }));
 vi.mock('../context/useAuth', () => ({ useAuth: vi.fn() }));
 
 const view: SettlementView = {
@@ -80,8 +80,8 @@ describe('Session settlement page', () => {
     expect(screen.getByRole('region', { name: 'History' })).toHaveTextContent('Hari $24.38 → $24.13');
   });
 
-  it('reverses with a reason and shows the reversed settlement', async () => {
-    vi.mocked(api.reverseSettlement).mockResolvedValue({ id: 'r1' } as never);
+  it('reverses with a reason through the generic route and shows the reversed settlement', async () => {
+    vi.mocked(api.reverseTransaction).mockResolvedValue({ id: 'r1' } as never);
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByRole('button', { name: 'Reverse Game - 22/12' }));
@@ -89,7 +89,8 @@ describe('Session settlement page', () => {
     vi.mocked(api.getSessionSettlement).mockResolvedValue({ ...view, reversed_at: '2026-12-24T00:00:00Z' });
     await user.click(screen.getByRole('button', { name: 'Reverse settlement' }));
     expect(await screen.findByText(/This settlement was reversed on/)).toBeInTheDocument();
-    expect(api.reverseSettlement).toHaveBeenCalledWith('st1', { reason: 'Wrong night', request_id: expect.any(String) });
+    expect(api.reverseTransaction).toHaveBeenCalledWith('t1', { reason: 'Wrong night', request_id: expect.any(String) });
+    expect(api.reverseSettlement).not.toHaveBeenCalled();
     await waitFor(() => expect(api.getSessionSettlement).toHaveBeenLastCalledWith('s1', 'st1'));
   });
 
@@ -98,5 +99,16 @@ describe('Session settlement page', () => {
     renderPage();
     expect(await screen.findByRole('button', { name: 'Reverse Game - 22/12' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Amend/ })).not.toBeInTheDocument();
+  });
+
+  it('reverses through the settlement route when the server does not name the transaction', async () => {
+    vi.mocked(api.getSessionSettlement).mockResolvedValue({ ...view, transaction_id: undefined });
+    vi.mocked(api.reverseSettlement).mockResolvedValue({ id: 'r1' } as never);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Reverse Game - 22/12' }));
+    await user.type(screen.getByLabelText('Reason (required)'), 'Wrong night');
+    await user.click(screen.getByRole('button', { name: 'Reverse settlement' }));
+    await waitFor(() => expect(api.reverseSettlement).toHaveBeenCalledWith('st1', { reason: 'Wrong night', request_id: expect.any(String) }));
   });
 });
