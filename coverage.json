@@ -1,6 +1,6 @@
 {
-  "commit": "230ac1fef68bcffcd3419b22b3fd687b3356bd04",
-  "run": "https://github.com/chejerlakarthik/rally/actions/runs/51571346188",
+  "commit": "dfe101e7d1a16a1f0152262d7a0152d4288b56be",
+  "run": "https://github.com/chejerlakarthik/rally/actions/runs/51574466013",
   "backend_statements_percent": 76.9,
-  "frontend_lines_percent": 86.02
+  "frontend_lines_percent": 86.58
 }
