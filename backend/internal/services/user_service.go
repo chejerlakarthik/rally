@@ -201,7 +201,7 @@ func (s *UserService) FindByAuth0ID(auth0ID string) (*models.User, error) {
 // SyncDisplayFields refreshes the cosmetic profile fields on an already-loaded user.
 // Email, role and membership status are deliberately not touchable here.
 func (s *UserService) SyncDisplayFields(user *models.User, name, profilePicture string) (*models.User, error) {
-	return s.updateProfileFields(user.ID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	return s.changeMemberFields(user.ID, memberWrite{}, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if name != "" {
 			fields["name"] = name
@@ -241,7 +241,7 @@ const MaxNicknameLength = 100
 // choose it; an admin can still correct it. Clearing it is allowed and falls
 // back to their first name — see models.User.DisplayName.
 func (s *UserService) UpdateProfile(userID uuid.UUID, input UpdateProfileInput) (*models.User, error) {
-	return s.updateProfileFields(userID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	return s.changeMemberFields(userID, memberWrite{}, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if input.PhoneNumber != nil {
 			fields["phone_number"] = strings.TrimSpace(*input.PhoneNumber)
@@ -328,28 +328,21 @@ func (s *UserService) RejectJoinRequest(userID uuid.UUID) (*models.User, error) 
 	return &user, nil
 }
 
-// UpdateUserRole updates a user's role
+// UpdateUserRole changes only a member's role (PUT /admin/users/:id/role).
+//
+// It shares one transaction and one rule set with the role field of
+// UpdateMemberDetails: see changeMemberFields and roleChange. The write is a
+// targeted column update, so a nickname or phone number saved at the same time
+// is not reverted.
 func (s *UserService) UpdateUserRole(userID uuid.UUID, role models.UserRole) (*models.User, error) {
-	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
-		return nil, err
-	}
-
-	// Membership status is a separate column, and middleware trusts the role
-	// only together with approval — never mint an admin whose membership would
-	// let that trust be revisited later.
-	if role == models.RoleAdmin && !user.IsApproved() {
-		return nil, errors.New("only an approved member can be made an admin")
-	}
-
-	user.Role = role
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
-		return nil, err
-	}
-
-	return &user, nil
+	return s.changeMemberFields(userID, memberWrite{rosterGuard: true, roleOnly: true},
+		func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+			fields := map[string]interface{}{}
+			if err := s.roleChange(tx, current, role, fields); err != nil {
+				return nil, err
+			}
+			return fields, nil
+		})
 }
 
 // --- admin member management ----------------------------------------------
@@ -443,7 +436,10 @@ type UpdateMemberInput struct {
 // not ours: changing it here would not change how they sign in, and would
 // silently move them in or out of the ADMIN_EMAIL auto-promotion rule.
 func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberInput) (*models.User, error) {
-	return s.updateProfileFields(userID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	// Only a request that names a role can take an admin away, so only that
+	// request queues on the roster guard.
+	write := memberWrite{rosterGuard: input.Role != nil}
+	return s.changeMemberFields(userID, write, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if input.Name != nil {
 			name := strings.TrimSpace(*input.Name)
@@ -481,26 +477,41 @@ func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberIn
 				fields["email"] = email
 			}
 		}
-		// F002 will serialize the last-admin predicate across all role/status paths.
-		// Preserve the current guard here, but never copy a role from a stale row.
-		if input.Role != nil && *input.Role != current.Role {
-			if err := s.guardLastAdmin(current, *input.Role); err != nil {
+		if input.Role != nil {
+			if err := s.roleChange(tx, current, *input.Role, fields); err != nil {
 				return nil, err
 			}
-			fields["role"] = *input.Role
 		}
 		return fields, nil
 	})
 }
 
-// updateProfileFields owns the transaction for profile writes. The callback may
-// validate against the locked member and return only fields this request owns;
-// it must not write or acquire additional user/session locks.
-func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm.DB, *models.User) (map[string]interface{}, error)) (*models.User, error) {
+// memberWrite says which locks one member write needs.
+type memberWrite struct {
+	// rosterGuard queues the write on the admin roster guard. Required for any
+	// write that may change a role.
+	rosterGuard bool
+	// roleOnly marks a write that touches no name, nickname or email. It needs
+	// neither the player account lock nor an account rename.
+	roleOnly bool
+}
+
+// changeMemberFields owns the transaction for profile and role writes. The
+// callback may validate against the locked member and return only fields this
+// request owns; it must not write or acquire additional user/session locks.
+//
+// Lock order: transactions table intent, admin roster guard (role writes only),
+// user NO KEY UPDATE, player account FOR UPDATE.
+func (s *UserService) changeMemberFields(userID uuid.UUID, write memberWrite, fieldsFor func(*gorm.DB, *models.User) (map[string]interface{}, error)) (*models.User, error) {
 	var user models.User
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockFinancialTransactions(tx); err != nil {
 			return err
+		}
+		if write.rosterGuard {
+			if err := lockAdminRoster(tx); err != nil {
+				return err
+			}
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -513,18 +524,20 @@ func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm
 			return err
 		}
 
-		// Updating unique email upgrades the user tuple lock even after NO KEY
-		// UPDATE. Lock the account first so a pre-F005 settlement holding it can
-		// finish ChargeLine's KEY SHARE foreign-key check while we wait here.
-		var account models.Account
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("user_id = ? AND kind = ?", user.ID, models.AccountKindPlayer).First(&account).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			if user.IsApproved() {
-				return errors.New("member has no player account — repair their membership account before editing")
+		if !write.roleOnly {
+			// Updating unique email upgrades the user tuple lock even after NO KEY
+			// UPDATE. Lock the account first so a pre-F005 settlement holding it can
+			// finish ChargeLine's KEY SHARE foreign-key check while we wait here.
+			var account models.Account
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("user_id = ? AND kind = ?", user.ID, models.AccountKindPlayer).First(&account).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				if user.IsApproved() {
+					return errors.New("member has no player account — repair their membership account before editing")
+				}
+			} else if err != nil {
+				return err
 			}
-		} else if err != nil {
-			return err
 		}
 
 		fields["updated_at"] = time.Now()
@@ -533,6 +546,9 @@ func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm
 		}
 		if err := tx.First(&user, "id = ?", user.ID).Error; err != nil {
 			return err
+		}
+		if write.roleOnly {
+			return nil
 		}
 		return syncAccountName(tx, &user)
 	})
@@ -554,6 +570,13 @@ func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm
 func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, error) {
 	var user models.User
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		// Same order as a role change: table intent, roster guard, then the user.
+		if err := lockFinancialTransactions(tx); err != nil {
+			return err
+		}
+		if err := lockAdminRoster(tx); err != nil {
+			return err
+		}
 		// NO KEY UPDATE blocks guest payer SHARE locks without blocking the
 		// foreign-key checks in the RSVP cancellation transactions below.
 		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
@@ -568,7 +591,7 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		if user.MembershipStatus == models.MembershipRemoved {
 			return errors.New("member has already been removed")
 		}
-		if err := s.guardLastAdmin(&user, models.RolePending); err != nil {
+		if err := guardLastAdmin(tx, &user); err != nil {
 			return err
 		}
 
@@ -594,10 +617,15 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		if err := s.cancelUpcomingRSVPs(user.ID); err != nil {
 			return err
 		}
+		// Write only the columns removal owns, never the whole row.
 		user.MembershipStatus = models.MembershipRemoved
 		user.Role = models.RolePending
 		user.UpdatedAt = time.Now()
-		return tx.Save(&user).Error
+		return tx.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+			"membership_status": user.MembershipStatus,
+			"role":              user.Role,
+			"updated_at":        user.UpdatedAt,
+		}).Error
 	})
 	if err != nil {
 		return nil, err
@@ -656,23 +684,75 @@ func (s *UserService) getMember(userID uuid.UUID) (*models.User, error) {
 	return &user, nil
 }
 
-// guardLastAdmin refuses a change that would leave the club with no admin. The
-// failure mode it prevents is unrecoverable through the UI: with no admin left,
-// nobody can promote one.
-func (s *UserService) guardLastAdmin(user *models.User, newRole models.UserRole) error {
-	if user.Role != models.RoleAdmin || newRole == models.RoleAdmin {
+// adminRosterLockKey names the transaction-scoped advisory lock that
+// serializes every write able to take an approved admin away (F002). It is one
+// club-wide key, never a per-user key. The Splitwise import owns 724359681.
+const adminRosterLockKey int64 = 724359682
+
+// lockAdminRoster queues the transaction on the admin roster guard until it
+// commits or rolls back.
+//
+// Its place in the lock order is after the transactions table intent and before
+// any user row. Only role changes and removal take it, always at that point, so
+// two of them never hold user rows while waiting for each other. Money, RSVP
+// and guest-payer transactions never take it, so they meet a role change only
+// on user and account rows, which both sides lock in the same order.
+func lockAdminRoster(tx *gorm.DB) error {
+	return tx.Exec("SELECT pg_advisory_xact_lock(?)", adminRosterLockKey).Error
+}
+
+// ErrLastAdmin refuses a change that would leave the club with no approved
+// admin. With none left, nobody can open the admin tools to promote one, and
+// recovery needs an operator (see DEPLOY.md, "Recover a club with no admin").
+var ErrLastAdmin = errors.New("this is the club's only admin — promote someone else first")
+
+// ErrAdminNeedsApproval refuses to give the admin role to a member whose
+// membership is not approved. Middleware trusts the role only together with
+// approval, so such a row would be an admin in waiting.
+var ErrAdminNeedsApproval = errors.New("only an approved member can be made an admin")
+
+// roleChange is the one rule set for changing a role, shared by the role route
+// and the member-edit route. It adds the role to fields when it changes.
+//
+// The caller must hold the admin roster guard and the member's row lock, and
+// current must be the row read under that lock.
+func (s *UserService) roleChange(tx *gorm.DB, current *models.User, role models.UserRole, fields map[string]interface{}) error {
+	switch role {
+	case models.RolePending, models.RolePlayer, models.RoleAdmin:
+	default:
+		return fmt.Errorf("unknown role %q", role)
+	}
+	if role == models.RoleAdmin {
+		if !current.IsApproved() {
+			return ErrAdminNeedsApproval
+		}
+	} else if err := guardLastAdmin(tx, current); err != nil {
+		return err
+	}
+	if role != current.Role {
+		fields["role"] = role
+	}
+	return nil
+}
+
+// guardLastAdmin refuses to take the admin role or approved membership away
+// from the last approved admin. Call it before any such write, in a transaction
+// that already holds the admin roster guard and the member's row lock. The
+// count runs through tx, so it sees every earlier holder's committed result.
+func guardLastAdmin(tx *gorm.DB, user *models.User) error {
+	if user.Role != models.RoleAdmin || !user.IsApproved() {
 		return nil
 	}
 
 	var others int64
-	if err := database.DB.Model(&models.User{}).
+	if err := tx.Model(&models.User{}).
 		Where("role = ? AND membership_status = ? AND id <> ?",
 			models.RoleAdmin, models.MembershipApproved, user.ID).
 		Count(&others).Error; err != nil {
 		return err
 	}
 	if others == 0 {
-		return errors.New("this is the club's only admin — promote someone else first")
+		return ErrLastAdmin
 	}
 	return nil
 }
