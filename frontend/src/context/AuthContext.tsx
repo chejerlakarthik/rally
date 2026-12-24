@@ -5,14 +5,7 @@ import { AuthContext, type AuthContextType } from './auth-context';
 import type { User } from '../types';
 import { safeAuthReturn } from './auth-redirect';
 import { preparePushAccount } from '../services/push-device';
-
-// These silent-renewal errors require a fresh interactive sign-in. They do not
-// mean the user attempted to sign in and failed. Do not apply this list to
-// redirect errors or backend profile failures.
-const signInRequiredErrors = new Set([
-  'login_required', 'consent_required', 'interaction_required',
-  'missing_refresh_token', 'invalid_grant',
-]);
+import { isSignInRequiredCode, setTokenProvider, type TokenProvider } from '../services/auth-session';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const {
@@ -30,10 +23,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isViewingAsMember, setIsViewingAsMember] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  // The API client asks this for a token before every protected request. The
+  // SDK returns its cached token while that is valid and renews it near expiry.
+  // `cacheMode: 'off'` skips the cache after the server rejected a token.
+  const tokenProvider = useCallback<TokenProvider>(
+    (options) => getAccessTokenSilently(options?.forceRenew ? { cacheMode: 'off' } : undefined),
+    [getAccessTokenSilently],
+  );
+
+  useEffect(() => () => setTokenProvider(null), []);
+
   const syncUser = useCallback(async () => {
     setAuthError(null);
     if (!auth0IsAuthenticated || !auth0User) {
-      api.setAccessToken(null);
+      setTokenProvider(null);
       setUser(null);
       setIsLoading(false);
       return;
@@ -41,18 +44,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     try {
       setIsLoading(true);
-      let token: string;
+      // Check the saved session before the provider is installed. An expired
+      // session at startup shows the normal sign-in page, not the expiry message.
       try {
-        token = await getAccessTokenSilently();
+        await getAccessTokenSilently();
       } catch (error) {
-        const code = (error as { error?: string } | null)?.error;
-        if (!code || !signInRequiredErrors.has(code)) throw error;
-        api.setAccessToken(null);
+        if (!isSignInRequiredCode(error)) throw error;
+        setTokenProvider(null);
         setUser(null);
         setIsViewingAsMember(false);
         return;
       }
-      api.setAccessToken(token);
+      setTokenProvider(tokenProvider);
 
       // Sync user with backend
       const response = await api.authCallback(
@@ -71,13 +74,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [auth0IsAuthenticated, auth0User, getAccessTokenSilently]);
+  }, [auth0IsAuthenticated, auth0User, getAccessTokenSilently, tokenProvider]);
 
   const refreshUser = async () => {
     if (!auth0IsAuthenticated) return;
     try {
-      const token = await getAccessTokenSilently();
-      api.setAccessToken(token);
       const currentUser = await api.getMe();
       setUser(currentUser);
     } catch (error) {
@@ -110,7 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    api.setAccessToken(null);
+    setTokenProvider(null);
     setUser(null);
     setIsViewingAsMember(false);
     auth0Logout({

@@ -263,7 +263,7 @@ expense** is a separate bill with participant **shares** and a member or club-ba
 
 **Stack:** React 18, TypeScript, Vite, Tailwind CSS (cyan primary / amber secondary palette), PWA-enabled.
 
-**Auth flow:** Auth0 with Google OAuth (PKCE). `AuthContext` wraps the app — on Auth0 authentication, calls `POST /api/auth/callback` to sync user with backend, stores JWT for API calls. That endpoint requires a valid access token; the backend reads the subject from the token and, for first-time registrations, fetches the authoritative email from Auth0's `/userinfo`. Only display fields (`name`, `profile_picture`) are read from the request body.
+**Auth flow:** Auth0 with Google OAuth (PKCE). `AuthContext` wraps the app — on Auth0 authentication, calls `POST /api/auth/callback` to sync user with backend, and installs a token provider (`services/auth-session.ts`) that the API client asks for a current token before each request. No token string is stored. That endpoint requires a valid access token; the backend reads the subject from the token and, for first-time registrations, fetches the authoritative email from Auth0's `/userinfo`. Only display fields (`name`, `profile_picture`) are read from the request body.
 
 **Admin screens:** `/admin` is the dashboard (join requests, club settings, announcements) and
 `/admin/members` manages the roll — add, edit, remove and reinstate. The two are deliberately
@@ -297,7 +297,7 @@ session history cards link to score entry; imported Splitwise cards do not.
 
 **Routing pattern:** `App.tsx` defines routes wrapped in `ProtectedRoute` which checks `isAuthenticated`, `isApproved`, and `isAdmin` from `AuthContext`. Unapproved users are redirected to `/pending`.
 
-**API client:** `services/api.ts` — singleton Axios instance with Bearer token interceptor. All backend calls go through this.
+**API client:** `services/api.ts` — singleton Axios instance with Bearer token interceptor. All backend calls go through this. A 401 response forces one shared token renewal and one retry. A request with no response (network error, timeout) is never replayed automatically. When renewal needs interactive sign-in, the request rejects with `SignInRequiredError` and `SignInExpiredNotice` shows one app-wide message.
 
 **State management:** No global store. Uses `AuthContext` for user state and component-local state for requests.
 

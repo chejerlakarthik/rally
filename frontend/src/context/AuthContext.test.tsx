@@ -6,6 +6,7 @@ import { useAuth } from './useAuth';
 import { useAuth0 } from '@auth0/auth0-react';
 import { api } from '../services/api';
 import { preparePushAccount } from '../services/push-device';
+import { currentAccessToken, hasTokenProvider, renewAccessToken, setTokenProvider } from '../services/auth-session';
 
 vi.mock('../services/push-device', () => ({ preparePushAccount: vi.fn(async () => {}) }));
 
@@ -15,7 +16,6 @@ vi.mock('@auth0/auth0-react', () => ({
 
 vi.mock('../services/api', () => ({
   api: {
-    setAccessToken: vi.fn(),
     authCallback: vi.fn(),
     getMe: vi.fn(),
   },
@@ -200,7 +200,8 @@ describe('session renewal failures', () => {
       await screen.findByText('Authenticated: No');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(api.authCallback).not.toHaveBeenCalled();
-      expect(api.setAccessToken).toHaveBeenCalledWith(null);
+      // Signed-out pages must not ask the SDK for a token, or the sign-in page would also show the expiry message.
+      expect(hasTokenProvider()).toBe(false);
       await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
       expect(login).toHaveBeenCalledWith({ appState: { returnTo: '/' }, authorizationParams: { connection: 'google-oauth2' } });
     }
@@ -252,4 +253,71 @@ it('blocks account sign-in until former device cleanup succeeds, then permits ex
  expect(screen.getByText('Authenticated: No')).toBeInTheDocument();
  await userEvent.click(screen.getByRole('button', { name: 'Retry profile' }));
  expect(await screen.findByText('Authenticated: Yes')).toBeInTheDocument();expect(preparePushAccount).toHaveBeenCalledWith('new-member');
+});
+
+
+describe('token provider wiring', () => {
+  const approved = { user: { id: 'u-1', name: 'Alex', membership_status: 'approved', role: 'player' } as never, is_new: false };
+  beforeEach(() => { vi.resetAllMocks(); setTokenProvider(null); });
+
+  function mockAuth0(getAccessTokenSilently: ReturnType<typeof vi.fn>, isAuthenticated = true) {
+    const value = { isAuthenticated, isLoading: false, user: isAuthenticated ? { name: 'Alex' } : undefined,
+      getAccessTokenSilently, loginWithRedirect: vi.fn(), logout: vi.fn() };
+    vi.mocked(useAuth0).mockReturnValue(value as unknown as ReturnType<typeof useAuth0>);
+    return value;
+  }
+
+  it('installs a provider that asks the SDK for the current token on every call', async () => {
+    const getAccessTokenSilently = vi.fn().mockResolvedValueOnce('token-1').mockResolvedValueOnce('token-1').mockResolvedValue('token-2');
+    mockAuth0(getAccessTokenSilently);
+    vi.mocked(api.authCallback).mockImplementation(async () => {
+      // The provider is in place before the first protected request.
+      expect(await currentAccessToken()).toBe('token-1');
+      return approved;
+    });
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await screen.findByText('Authenticated: Yes');
+    await expect(currentAccessToken()).resolves.toBe('token-2');
+  });
+
+  it('forces a renewal past the SDK cache when the server rejected the token', async () => {
+    const getAccessTokenSilently = vi.fn(async (options?: { cacheMode?: string }) => options?.cacheMode === 'off' ? 'fresh' : 'cached');
+    mockAuth0(getAccessTokenSilently);
+    vi.mocked(api.authCallback).mockResolvedValue(approved);
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await screen.findByText('Authenticated: Yes');
+    await expect(renewAccessToken('cached')).resolves.toBe('fresh');
+    expect(getAccessTokenSilently).toHaveBeenCalledWith({ cacheMode: 'off' });
+  });
+
+  it('refreshes the profile without storing a token', async () => {
+    const getAccessTokenSilently = vi.fn(async () => 'cached');
+    mockAuth0(getAccessTokenSilently);
+    vi.mocked(api.authCallback).mockResolvedValue(approved);
+    vi.mocked(api.getMe).mockResolvedValue({ id: 'u-1', name: 'Alex Renamed', membership_status: 'approved', role: 'player' } as never);
+    function Refresher() { const { refreshUser } = useAuth(); return <button onClick={() => void refreshUser()}>Refresh</button>; }
+    render(<AuthProvider><TestConsumer /><Refresher /></AuthProvider>);
+    await screen.findByText('Authenticated: Yes');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('User: Alex Renamed')).toBeInTheDocument();
+  });
+
+  it('removes the provider while signed out and on logout', async () => {
+    const signedOut = mockAuth0(vi.fn(), false);
+    const { unmount } = render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await screen.findByText('Authenticated: No');
+    expect(hasTokenProvider()).toBe(false);
+    expect(signedOut.getAccessTokenSilently).not.toHaveBeenCalled();
+    unmount();
+
+    const signedIn = mockAuth0(vi.fn(async () => 'cached'));
+    vi.mocked(api.authCallback).mockResolvedValue(approved);
+    function LogoutButton() { const { logout } = useAuth(); return <button onClick={logout}>Log out</button>; }
+    render(<AuthProvider><TestConsumer /><LogoutButton /></AuthProvider>);
+    await screen.findByText('Authenticated: Yes');
+    expect(hasTokenProvider()).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(hasTokenProvider()).toBe(false);
+    expect(signedIn.logout).toHaveBeenCalled();
+  });
 });

@@ -7,7 +7,7 @@ const client = {
   post: vi.fn(),
   put: vi.fn(),
   delete: vi.fn(),
-  interceptors: { request: { use: vi.fn() } },
+  interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },
 };
 
 vi.mock('axios', () => ({
@@ -15,12 +15,6 @@ vi.mock('axios', () => ({
 }));
 
 const { api } = await import('./api');
-
-// Captured at import time: the interceptor is registered in the constructor, and
-// the clearAllMocks below would otherwise erase the call that recorded it.
-const requestInterceptor = client.interceptors.request.use.mock.calls[0][0] as (
-  config: { headers: Record<string, string> },
-) => { headers: Record<string, string> };
 
 // Every method here is a one-line axios call, so the thing worth asserting is
 // the contract: the path, the verb and the body shape have to match the routes
@@ -36,18 +30,6 @@ beforeEach(() => {
   client.post.mockReturnValue(resolvesTo(null));
   client.put.mockReturnValue(resolvesTo(null));
   client.delete.mockReturnValue(resolvesTo(null));
-});
-
-describe('access token handling', () => {
-  it('attaches a Bearer header once a token is set', () => {
-    api.setAccessToken('token-123');
-    expect(requestInterceptor({ headers: {} }).headers.Authorization).toBe('Bearer token-123');
-  });
-
-  it('sends no Authorization header when the token is cleared', () => {
-    api.setAccessToken(null);
-    expect(requestInterceptor({ headers: {} }).headers.Authorization).toBeUndefined();
-  });
 });
 
 describe('request contracts', () => {
