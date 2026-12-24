@@ -70,7 +70,7 @@ schedule game days, track RSVPs, and send notifications, all from one place.
 - **Framework:** [Gin](https://gin-gonic.com) — high-performance HTTP router
 - **ORM:** [GORM](https://gorm.io) — with PostgreSQL driver
 - **Auth:** Auth0 JWT with JWKS (cached 1h)
-- **Scheduling:** [robfig/cron](https://github.com/robfig/cron) — session reminders at 24h, 12h, and 6h before deadline
+- **Scheduling:** Cloud Scheduler invokes the private notification worker, which queues eligible RSVP reminders at 96 and 60 elapsed hours before sessions.
 - **Notifications:** Firebase Cloud Messaging + SendGrid (both optional)
 - **Patterns:** Handler → Service → DB (no dependency injection, global `database.DB`)
 

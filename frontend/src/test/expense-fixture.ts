@@ -1,4 +1,4 @@
-import type { ExpensePreview } from '../../types';
+import type { ExpensePreview } from '../types';
 
 export function expenseFixture(): ExpensePreview {
   return {

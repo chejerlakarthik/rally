@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -41,19 +40,6 @@ type sentNotification struct {
 	UserID uuid.UUID
 	Type   models.NotificationType
 	Title  string
-}
-
-func (n *recordingNotifier) SendNotification(
-	_ context.Context,
-	userID uuid.UUID,
-	notifType models.NotificationType,
-	title, _ string,
-	_ map[string]string,
-) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.sent = append(n.sent, sentNotification{UserID: userID, Type: notifType, Title: title})
-	return nil
 }
 
 func (n *recordingNotifier) notifiedUsers() []uuid.UUID {

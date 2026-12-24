@@ -100,9 +100,6 @@ func withSearchPath(dsn, schema string) (string, error) {
 	return parsed.String(), nil
 }
 
-// Available reports whether Setup found a usable scratch database.
-func Available() bool { return dbAvailable }
-
 // RequireDB skips the test when no scratch database is configured, and otherwise
 // hands it an empty schema.
 func RequireDB(t *testing.T) {

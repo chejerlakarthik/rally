@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -170,16 +169,5 @@ func TestGetAuth0IDAndTokenFromContext(t *testing.T) {
 	token, err := GetAccessTokenFromContext(c)
 	if err != nil || token != "eySampleToken" {
 		t.Errorf("unexpected token: %s (err: %v)", token, err)
-	}
-}
-
-func TestWithUser(t *testing.T) {
-	user := &models.User{ID: uuid.New(), Name: "Context User"}
-	ctx := WithUser(context.Background(), user)
-
-	val := ctx.Value(UserContextKey)
-	u, ok := val.(*models.User)
-	if !ok || u.ID != user.ID {
-		t.Errorf("expected user in context %v, got %v", user, val)
 	}
 }

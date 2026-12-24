@@ -3751,38 +3751,6 @@ components:
           type: string
           enum: [12h, 24h]
 
-    UpdatePreferencesRequest:
-      type: object
-      properties:
-        push_enabled:
-          type: boolean
-        push_session_reminders:
-          type: boolean
-        push_rsvp_deadlines:
-          type: boolean
-        push_waitlist_updates:
-          type: boolean
-        push_admin_announcements:
-          type: boolean
-        push_balance_alerts:
-          type: boolean
-
-    RegisterTokenRequest:
-      type: object
-      required: [token]
-      properties:
-        token:
-          type: string
-        device_name:
-          type: string
-
-    UnregisterTokenRequest:
-      type: object
-      properties:
-        token:
-          type: string
-          description: If omitted, all tokens for the user are removed.
-
     SendAnnouncementRequest:
       type: object
       required: [request_id, title, body]

@@ -17,7 +17,6 @@ import (
 
 type SessionService struct {
 	notifier *NotificationService
-	now      func() time.Time
 }
 
 func (s *SessionService) WithNotifier(notifier *NotificationService) *SessionService {
@@ -41,13 +40,6 @@ type CreateSessionInput struct {
 	Occurrences        *int
 	CreatedBy          uuid.UUID
 	RSVPDeadline       *time.Time // Optional custom deadline; otherwise uses the club default
-}
-
-func (s *SessionService) currentTime() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return utils.NowInSydney()
 }
 
 // CreateSession creates a new session

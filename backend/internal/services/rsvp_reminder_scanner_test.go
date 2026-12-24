@@ -454,7 +454,6 @@ func TestRSVPScannerReschedulesUnsentButDoesNotReplayAcceptedStage(t *testing.T)
 		t.Fatal(err)
 	}
 	later := session.SessionDate.AddDate(0, 0, 7)
-	ss.now = func() time.Time { return now }
 	updated, err := ss.UpdateSession(session.ID, UpdateSessionInput{SessionDate: &later})
 	if err != nil {
 		t.Fatal(err)

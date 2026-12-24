@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import SettlementBreakdown from './SettlementBreakdown';
-import { expenseFixture } from '../assistant/fixtures';
+import { expenseFixture } from '../../test/expense-fixture';
 
 it('shows hourly shuttle value shares without inventing per-hour shuttle counts', () => {
   const preview = expenseFixture().settlement;

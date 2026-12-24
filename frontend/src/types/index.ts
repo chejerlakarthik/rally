@@ -192,8 +192,6 @@ export interface UpdateSessionInput {
 // are only divided by 100 at the point of display. Nothing in the frontend
 // does arithmetic on dollars.
 
-export type AccountKind = 'player' | 'bank' | 'court_credit' | 'shuttle_stock' | 'surplus';
-
 export type BalanceState = 'ok' | 'low' | 'negative';
 
 export type TransactionKind =
@@ -220,13 +218,6 @@ export interface BalanceCorrection {
   created_by: string;
   actor_name: string;
   created_at: string;
-}
-
-export interface Account {
-  id: string;
-  kind: AccountKind;
-  user_id?: string;
-  name: string;
 }
 
 export interface PlayerBalance {

@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import ExpenseReview from './ExpenseReview';
-import { expenseFixture } from './fixtures';
+import { expenseFixture } from '../../test/expense-fixture';
 import { api } from '../../services/api';
 vi.mock('../../services/api', () => ({ api: { confirmExpense: vi.fn(), previewExpense: vi.fn() } }));
 beforeEach(() => vi.clearAllMocks());

@@ -81,13 +81,7 @@ func (s *NotificationService) QueueNotificationWithin(tx *gorm.DB, notification 
 	}
 	return s.suppressUnavailableWithin(tx, notification, outbox)
 }
-func (s *NotificationService) EnqueueNotificationWithin(tx *gorm.DB, notification *models.Notification, eventKey string, due, expires time.Time) (*models.NotificationOutbox, error) {
-	outbox, err := EnqueueNotificationWithin(tx, notification, eventKey, due, expires)
-	if err != nil {
-		return nil, err
-	}
-	return s.suppressUnavailableWithin(tx, notification, outbox)
-}
+
 func (s *NotificationService) suppressUnavailableWithin(tx *gorm.DB, n *models.Notification, o *models.NotificationOutbox) (*models.NotificationOutbox, error) {
 	if o.State != models.DeliveryPending {
 		return o, nil

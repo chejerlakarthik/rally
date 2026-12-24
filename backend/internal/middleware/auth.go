@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,14 +304,4 @@ func GetUserFromContext(c *gin.Context) (*models.User, error) {
 	}
 
 	return u, nil
-}
-
-// ContextKey type for context keys
-type ContextKey string
-
-const UserContextKey ContextKey = "user"
-
-// WithUser adds user to standard context
-func WithUser(ctx context.Context, user *models.User) context.Context {
-	return context.WithValue(ctx, UserContextKey, user)
 }
