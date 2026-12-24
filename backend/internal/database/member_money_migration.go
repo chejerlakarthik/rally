@@ -2,12 +2,21 @@ package database
 
 import "gorm.io/gorm"
 
-// moneyOperationActionTarget lists every reviewed action and whether it names
-// an original transaction. amend_transaction was added by spec 018; databases
-// created before then are brought up to date by upgradeMoneyOperationActions.
+// moneyOperationActionTarget lists every action and whether it names an
+// original transaction. amend_transaction was added by spec 018 and the four
+// record_* creates by the keyed create routes; a database created before either
+// is brought up to date by the replacement statement in
+// applyMemberMoneyConstraints. Each change only widens the rule, so a revision
+// that predates it keeps working while it is still serving.
 const moneyOperationActionTarget = `CHECK (
-			(action = 'create_shared_expense' AND target_transaction_id IS NULL)
+			(action IN ('create_shared_expense', 'record_topup', 'record_withdrawal',
+				'record_court_credit_purchase', 'record_shuttle_purchase') AND target_transaction_id IS NULL)
 			OR (action IN ('correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement', 'amend_transaction') AND target_transaction_id IS NOT NULL))`
+
+// moneyOperationActionMarkers are the actions added since the first version of
+// the rule. A stored check that lacks any of them is out of date. Add the new
+// action here whenever the rule above is widened.
+var moneyOperationActionMarkers = []string{"amend_transaction", "record_shuttle_purchase"}
 
 func prepareMemberMoneyMigration(db *gorm.DB) error {
 	return db.Exec(`CREATE SEQUENCE IF NOT EXISTS money_operations_sequence AS bigint`).Error
@@ -43,16 +52,27 @@ func applyMemberMoneyConstraints(db *gorm.DB) error {
 			return err
 		}
 	}
+	currentActionCheck := ""
+	for _, marker := range moneyOperationActionMarkers {
+		currentActionCheck += ` AND pg_get_constraintdef(oid) LIKE '%` + marker + `%'`
+	}
 	statements := []string{
-		// Replace an action check created before amend_transaction existed. The
-		// new check only widens the old one, so no stored row can fail it.
+		// Replace an action check that predates one of the widenings. A CHECK
+		// cannot be altered in place, so it is dropped and re-added in one
+		// statement, which is one transaction: no write ever sees the table
+		// without the rule. The new check only widens the old one, so no stored
+		// row can fail it.
 		`DO $migration$ BEGIN
 			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'money_operations'::regclass
-				AND conname = 'money_operations_action_target' AND pg_get_constraintdef(oid) LIKE '%amend_transaction%') THEN
+				AND conname = 'money_operations_action_target'` + currentActionCheck + `) THEN
 				ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target;
 				ALTER TABLE money_operations ADD CONSTRAINT money_operations_action_target ` + moneyOperationActionTarget + `;
 			END IF;
 		END $migration$`,
+		// A preview database migrated by an early build of the keyed create routes
+		// carries the rule under this name, without amend_transaction. The current
+		// rule is in place by now, so this one only refuses valid amends.
+		`ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target_v2`,
 		`ALTER SEQUENCE money_operations_sequence OWNED BY money_operations.sequence`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_money_operations_sequence ON money_operations (sequence)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_money_operation_step ON transactions (money_operation_id, operation_step)`,
