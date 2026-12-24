@@ -5,7 +5,6 @@ import AssistantPanel from '../components/assistant/AssistantPanel';
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 import type { Session } from '../types';
-import { useAuth } from '../context/useAuth';
 import { CancelledSessionNotice } from '../components/settlement/CancelUnplayedSession';
 
 export default function Assistant() {
