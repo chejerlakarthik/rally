@@ -6,9 +6,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,9 +27,9 @@ import (
 // stubbing them out — the token path is the only thing standing between an
 // anonymous request and an approved member's data.
 //
-// getJWKS reaches Auth0 over HTTPS at a URL it builds itself, so there is no
-// seam to point at an httptest server. Instead the tests seed the package-level
-// JWKS cache, which is the same value a successful fetch would have produced.
+// The tests in this file seed the key cache, which is the same value a
+// successful fetch would have produced. jwks_test.go covers the fetch itself
+// against a fake identity provider.
 
 const (
 	testDomain   = "rally-test.au.auth0.com"
@@ -72,28 +75,38 @@ func newSigningKey(t *testing.T, kid string) *signingKey {
 	}
 }
 
-// install seeds the JWKS cache and restores it when the test ends, so the cache
-// cannot leak between tests.
+// install replaces the process-wide key cache with one that already holds this
+// key, and restores the previous cache when the test ends. Its HTTP client fails
+// every request, so a test that uses it can never reach a real identity provider.
 func (k *signingKey) install(t *testing.T) {
 	t.Helper()
 
-	prevCache, prevTime := jwksCache, jwksCacheTime
-	t.Cleanup(func() { jwksCache, jwksCacheTime = prevCache, prevTime })
+	cache := newJWKSCache()
+	cache.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("this test must not fetch the JWKS")
+	})}
+	cache.keys, cache.fetchedAt = k.jwks, cache.now()
+	swapKeyCache(t, cache)
+}
 
-	jwksCache, jwksCacheTime = k.jwks, time.Now()
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// swapKeyCache points the middleware at cache for the duration of the test.
+func swapKeyCache(t *testing.T, cache *jwksCache) {
+	t.Helper()
+
+	prev := auth0Keys
+	t.Cleanup(func() { auth0Keys = prev })
+	auth0Keys = cache
 }
 
 // sign issues an RS256 token, applying any mutations to the default-valid claims.
 func (k *signingKey) sign(t *testing.T, kid string, mutate func(jwt.MapClaims)) string {
 	t.Helper()
 
-	claims := jwt.MapClaims{
-		"sub": "auth0|test-subject",
-		"aud": testAudience,
-		"iss": "https://" + testDomain + "/",
-		"exp": time.Now().Add(time.Hour).Unix(),
-		"iat": time.Now().Add(-time.Minute).Unix(),
-	}
+	claims := validClaims()
 	if mutate != nil {
 		mutate(claims)
 	}
@@ -104,6 +117,31 @@ func (k *signingKey) sign(t *testing.T, kid string, mutate func(jwt.MapClaims)) 
 	signed, err := token.SignedString(k.private)
 	if err != nil {
 		t.Fatalf("failed to sign token: %v", err)
+	}
+	return signed
+}
+
+// validClaims is the claim set of a token this API accepts.
+func validClaims() jwt.MapClaims {
+	return jwt.MapClaims{
+		"sub": "auth0|test-subject",
+		"aud": testAudience,
+		"iss": "https://" + testDomain + "/",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iat": time.Now().Add(-time.Minute).Unix(),
+	}
+}
+
+// signHS256 issues an otherwise valid token signed with HMAC and the given secret.
+func signHS256(t *testing.T, secret []byte) string {
+	t.Helper()
+
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, validClaims())
+	token.Header["kid"] = testKeyID
+
+	signed, err := token.SignedString(secret)
+	if err != nil {
+		t.Fatalf("failed to sign: %v", err)
 	}
 	return signed
 }
@@ -196,6 +234,55 @@ func TestValidateToken_Rejections(t *testing.T) {
 				return signed
 			},
 		},
+		{
+			name: "HS256 signed with the published certificate PEM as the secret",
+			// The real key-confusion attack: the HMAC secret is the public material
+			// the verifier itself holds for this kid.
+			token: func(t *testing.T) string {
+				certPEM, err := getKeyFromJWKS(key.jwks, testKeyID)
+				if err != nil {
+					t.Fatalf("failed to read the published certificate: %v", err)
+				}
+				return signHS256(t, []byte(certPEM))
+			},
+		},
+		{
+			name: "HS256 signed with the RSA public key PEM as the secret",
+			token: func(t *testing.T) string {
+				der, err := x509.MarshalPKIXPublicKey(&key.private.PublicKey)
+				if err != nil {
+					t.Fatalf("failed to marshal the public key: %v", err)
+				}
+				return signHS256(t, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+			},
+		},
+		{
+			name: "algorithm is none",
+			token: func(t *testing.T) string {
+				token := jwt.NewWithClaims(jwt.SigningMethodNone, validClaims())
+				token.Header["kid"] = testKeyID
+				signed, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+				if err != nil {
+					t.Fatalf("failed to build the unsigned token: %v", err)
+				}
+				return signed
+			},
+		},
+		{
+			name: "RS256 header with the signature stripped",
+			token: func(t *testing.T) string {
+				signed := key.sign(t, testKeyID, nil)
+				return signed[:strings.LastIndex(signed, ".")+1]
+			},
+		},
+		{
+			name: "token is not valid yet",
+			token: func(t *testing.T) string {
+				return key.sign(t, testKeyID, func(c jwt.MapClaims) {
+					c["nbf"] = time.Now().Add(time.Hour).Unix()
+				})
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -209,12 +296,12 @@ func TestValidateToken_Rejections(t *testing.T) {
 	}
 }
 
-func TestGetJWKS_ReturnsCachedKeysWithoutFetching(t *testing.T) {
+func TestKeySet_ReturnsCachedKeysWithoutFetching(t *testing.T) {
 	key := newSigningKey(t, testKeyID)
 	key.install(t)
 
 	// A blank domain would fail the fetch, so a result here proves the cache hit.
-	jwks, err := getJWKS("")
+	jwks, err := auth0Keys.keySet("", testKeyID)
 	if err != nil {
 		t.Fatalf("expected the cached JWKS to be returned, got %v", err)
 	}
@@ -223,12 +310,10 @@ func TestGetJWKS_ReturnsCachedKeysWithoutFetching(t *testing.T) {
 	}
 }
 
-func TestGetJWKS_ErrorsWhenDomainIsUnconfigured(t *testing.T) {
-	prevCache, prevTime := jwksCache, jwksCacheTime
-	t.Cleanup(func() { jwksCache, jwksCacheTime = prevCache, prevTime })
-	jwksCache, jwksCacheTime = nil, time.Time{}
+func TestKeySet_ErrorsWhenDomainIsUnconfigured(t *testing.T) {
+	swapKeyCache(t, newJWKSCache())
 
-	if _, err := getJWKS(""); err == nil {
+	if _, err := auth0Keys.keySet("", testKeyID); err == nil {
 		t.Fatal("expected an error when AUTH0_DOMAIN is not configured")
 	}
 }

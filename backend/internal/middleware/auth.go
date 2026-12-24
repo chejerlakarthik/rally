@@ -1,13 +1,11 @@
 package middleware
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -18,64 +16,6 @@ import (
 type Auth0Config struct {
 	Domain   string
 	Audience string
-}
-
-type JWKS struct {
-	Keys []JSONWebKey `json:"keys"`
-}
-
-type JSONWebKey struct {
-	Kty string   `json:"kty"`
-	Kid string   `json:"kid"`
-	Use string   `json:"use"`
-	N   string   `json:"n"`
-	E   string   `json:"e"`
-	X5c []string `json:"x5c"`
-}
-
-var jwksCache *JWKS
-var jwksCacheTime time.Time
-
-func getJWKS(domain string) (*JWKS, error) {
-	// Cache JWKS for 1 hour
-	if jwksCache != nil && time.Since(jwksCacheTime) < time.Hour {
-		return jwksCache, nil
-	}
-
-	if domain == "" {
-		return nil, errors.New("AUTH0_DOMAIN is not configured")
-	}
-
-	jwksURL := fmt.Sprintf("https://%s/.well-known/jwks.json", domain)
-	resp, err := http.Get(jwksURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch JWKS from %s: %w", jwksURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("JWKS endpoint returned status %d", resp.StatusCode)
-	}
-
-	var jwks JWKS
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return nil, fmt.Errorf("failed to decode JWKS response: %w", err)
-	}
-
-	jwksCache = &jwks
-	jwksCacheTime = time.Now()
-	return &jwks, nil
-}
-
-func getKeyFromJWKS(jwks *JWKS, kid string) (string, error) {
-	for _, key := range jwks.Keys {
-		if key.Kid == kid {
-			if len(key.X5c) > 0 {
-				return "-----BEGIN CERTIFICATE-----\n" + key.X5c[0] + "\n-----END CERTIFICATE-----", nil
-			}
-		}
-	}
-	return "", errors.New("unable to find key")
 }
 
 // extractBearerToken pulls the raw token out of the Authorization header.
@@ -107,7 +47,7 @@ func ValidateToken(config Auth0Config, tokenString string) (jwt.MapClaims, error
 		return nil, errors.New("Token missing key ID")
 	}
 
-	jwks, err := getJWKS(config.Domain)
+	jwks, err := auth0Keys.keySet(config.Domain, kid)
 	if err != nil {
 		// Log the actual error for debugging; don't leak it to the caller.
 		log.Printf("JWKS fetch error: %v", err)
