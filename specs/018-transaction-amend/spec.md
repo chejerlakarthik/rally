@@ -86,14 +86,17 @@ replacement transaction, so a session always has at most one live settlement.
 Admins see **Amend** and **Reverse** on a session's settlement page and on its ledger row.
 
 The amend form is the advanced settlement form in amend mode. It opens with the live settlement's
-recorded values, never current club defaults: base hours and rate, extra hours and rate, shuttles per
-hour, actual shuttle count, and each charge line (member, guest charged to them, hours played, comped).
-Any of these can change. The form previews on every change, asks for the reason, and shows each
+recorded values, never current club defaults. The admin can change the base and extra-hour court
+rates, the extra hours, the actual shuttle count and each charge line (member, guest charged to them,
+hours played, comped). Base hours and shuttles per hour come from the recorded settlement and are
+shown but not edited, as in the normal settlement form. The form previews on every change, asks for the reason, and shows each
 member's old charge, new charge and difference, plus court credit and shuttle stock before and after.
 Negative results are shown clearly.
 
 Checks: a cancelled or imported session cannot be amended. A member who is now removed may stay if they
-were on the original; a removed member cannot be added. The stock check runs after the reversal.
+were on the original; a removed member cannot be added. An amend that changes a removed member's amount,
+including dropping them, is refused with `removed_member_changed`, because a removed member must hold a
+zero balance. The stock check runs after the reversal.
 
 Shuttle value does not recost unchanged usage at today's average price. Let the original consume
 `(U0, V0)` (units, cents) in total and the amend use `U1` units:
@@ -116,6 +119,8 @@ Admins see **Amend** and **Reverse** on each shared expense row. Amend opens the
 mode with the stored inputs from `money_operations.canonical_payload` (description, date, total, payer,
 split method, participants with amounts or weights). Every field can change, with the same limits as a
 new expense. A removed member may stay if they were on the original; a removed member cannot be added.
+An amend that changes a removed member's share or payment, including dropping them, is refused with
+`removed_member_changed`.
 The preview shows each member's old share, new share and difference, and the payer's old and new
 credit. The replacement's money operation stores its own inputs, so a later amend starts from them.
 If an expense has no stored inputs, the form opens with the ledger amounts as an exact split.
@@ -190,9 +195,10 @@ All routes are on the `/api/admin` group.
 
 Errors use the existing `{ code, message }` shape: `reason_required`, `not_current` (already reversed or
 amended), `not_correctable` (kind has no handler, or a reversal), `no_change`, `stale_preview`,
-`request_conflict`, plus the existing settlement and shared expense validation codes.
+`request_conflict`, `removed_member_changed` (422: the amend changes a removed member's amount;
+reinstate them first), plus the existing settlement and shared expense validation codes.
 
-Ledger activity (`GET /ledger/activity`) gains, additively:
+Ledger activity (`GET /api/accounts/activity`) gains, additively:
 
 - on `game`: `transaction_id`, `settlement_id`, `amended`, `reason`, `history[]`;
 - a new `expense` group: `{ transaction_id, description, occurred_on, total_cents, payer: { user_id?,
