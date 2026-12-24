@@ -14,7 +14,7 @@ func TestGetMe_ReturnsTheAuthenticatedUser(t *testing.T) {
 	h := newHarness(t)
 	player := makePlayer(t)
 
-	var got models.User
+	var got models.MemberDetail
 	h.as(player).get("/api/users/me").expect(http.StatusOK).decode(&got)
 
 	if got.ID != player.ID {
@@ -35,7 +35,7 @@ func TestUpdateMe_SavesThePhoneNumber(t *testing.T) {
 	h := newHarness(t)
 	player := makePlayer(t)
 
-	var got models.User
+	var got models.MemberDetail
 	h.as(player).
 		put("/api/users/me", map[string]string{"phone_number": "+61412345678"}).
 		expect(http.StatusOK).

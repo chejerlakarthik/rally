@@ -88,7 +88,7 @@ func (s *UserService) RegisterUser(profile *Auth0Profile) (*models.User, bool, e
 	user := models.User{
 		Auth0ID:          profile.Sub,
 		Email:            email,
-		Name:             profile.Name,
+		Name:             models.NameFromProfile(profile.Name),
 		ProfilePicture:   profile.Picture,
 		Role:             models.RolePending,
 		IsPlayer:         true,
@@ -145,7 +145,7 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 
 	existing.Auth0ID = profile.Sub
 	if existing.Name == "" {
-		existing.Name = profile.Name
+		existing.Name = models.NameFromProfile(profile.Name)
 	}
 	if existing.ProfilePicture == "" {
 		existing.ProfilePicture = profile.Picture
@@ -203,7 +203,8 @@ func (s *UserService) FindByAuth0ID(auth0ID string) (*models.User, error) {
 func (s *UserService) SyncDisplayFields(user *models.User, name, profilePicture string) (*models.User, error) {
 	return s.updateProfileFields(user.ID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
-		if name != "" {
+		// The name is shown to every member, so an address sent as a name is cut.
+		if name = models.NameFromProfile(name); name != "" {
 			fields["name"] = name
 		}
 		if profilePicture != "" {

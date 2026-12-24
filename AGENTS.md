@@ -225,6 +225,15 @@ handler chain at registration time, so using the wrong group silently skips the 
   Approved members also receive `prepare_game`, which resolves exact names and
   rejects ambiguous names. It only creates a review form; Save uses `GameService`.
 
+**Member data in responses**: `models.User` encodes to the public member shape only (`id`,
+`name`, `nickname`, `display_name`, `profile_picture`), so a nested or preloaded user is safe by
+default. Email and phone leave the server only through `User.Detail()` (`models.MemberDetail`),
+which is for the caller's own record (`/users/me`, `/auth/callback`) and admin member management.
+The Auth0 subject is never returned; `has_signed_in` replaces it. Never embed `models.User` in a
+response struct: its `MarshalJSON` is promoted and replaces the outer encoding.
+`handlers/member_data_exposure_test.go` calls every mounted GET route and fails on an unclassified
+one, so classify each new GET route there.
+
 **Display names**: `User.DisplayName()` — the nickname a member chose, else their **first name**
 — is what should reach a screen; the full `Name` is for identifying them. Members set their own
 nickname on `/profile` and admins can correct it. Three places implement the same rule and must

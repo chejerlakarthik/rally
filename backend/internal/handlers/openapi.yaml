@@ -84,7 +84,7 @@ paths:
                 type: object
                 required: [user, is_new]
                 properties:
-                  user: { $ref: "#/components/schemas/User" }
+                  user: { $ref: "#/components/schemas/MemberDetail" }
                   is_new: { type: boolean }
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -109,7 +109,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "401":
           $ref: "#/components/responses/Unauthorized"
     put:
@@ -128,7 +128,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -138,7 +138,7 @@ paths:
     get:
       tags: [Users]
       summary: List approved club members
-      description: Requires approved membership.
+      description: Requires approved membership. Returns the public member shape, with no contact data.
       operationId: listMembers
       responses:
         "200":
@@ -677,7 +677,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/MemberDetail"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -696,7 +696,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -717,7 +717,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -742,7 +742,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/AdminMember"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -774,7 +774,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -809,7 +809,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -840,7 +840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1005,7 +1005,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1034,7 +1034,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -3240,12 +3240,42 @@ components:
 
     User:
       type: object
+      description: >
+        The public member shape: what one approved member may see of another.
+        Every member nested in a session, RSVP, guest or announcement has this
+        shape. It carries no email, phone number or identity-provider subject.
       properties:
         id:
           type: string
           format: uuid
-        auth0_id:
+        name:
           type: string
+          description: Full name. Score entry uses it to tell apart two members who share a first name.
+        nickname:
+          type: string
+          description: >
+            What the club calls this member, chosen by them or corrected by an
+            admin. When it is empty the display name falls back to the member's
+            first name.
+        display_name:
+          type: string
+          description: >
+            The name to show: the nickname, otherwise the first name, otherwise
+            "Member". Computed by the server and never an email address.
+        profile_picture:
+          type: string
+
+    MemberDetail:
+      type: object
+      description: >
+        The full member record, contact data included. Returned only for the
+        caller's own record (`/users/me`, `/auth/callback`) and by admin member
+        management. The identity-provider subject is never returned;
+        `has_signed_in` carries the one fact a screen needs from it.
+      properties:
+        id:
+          type: string
+          format: uuid
         email:
           type: string
           format: email
@@ -3253,16 +3283,8 @@ components:
           type: string
         nickname:
           type: string
-          description: >
-            What the club calls this member, chosen by them or corrected by an
-            admin. Displayed in place of `name` wherever it is set — member
-            lists, RSVPs, balances and settlement breakdowns. When it is empty
-            the display name falls back to the member's first name, so this
-            being blank does not mean they show up under their full legal name.
-        push_device_count:
-          type: integer
-          minimum: 0
-          description: Present on admin member-list summaries. Number of registered push devices; does not establish current browser permission or delivery. Zero means no registered devices.
+        display_name:
+          type: string
         profile_picture:
           type: string
         phone_number:
@@ -3279,12 +3301,25 @@ components:
             `removed` is a member an admin has taken out of the club. The row is
             never deleted: RSVPs, ledger entries and settlements reference it,
             and the ledger is append-only.
+        has_signed_in:
+          type: boolean
+          description: False for a member an admin added who has not signed in yet. Their email can still be corrected.
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+
+    AdminMember:
+      allOf:
+        - $ref: "#/components/schemas/MemberDetail"
+        - type: object
+          properties:
+            push_device_count:
+              type: integer
+              minimum: 0
+              description: Number of registered push devices; does not establish current browser permission or delivery. Zero means no registered devices.
 
     Session:
       type: object

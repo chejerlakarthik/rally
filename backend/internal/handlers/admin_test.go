@@ -25,7 +25,7 @@ func TestListJoinRequests_ReturnsPendingUsersOnly(t *testing.T) {
 	pending := makePending(t)
 	makePlayer(t)
 
-	var requests []models.User
+	var requests []models.MemberDetail
 	h.as(admin).get("/api/admin/join-requests").expect(http.StatusOK).decode(&requests)
 
 	if len(requests) != 1 {
@@ -41,7 +41,7 @@ func TestApproveJoinRequest_PromotesThePendingUserToPlayer(t *testing.T) {
 	admin := makeAdmin(t)
 	pending := makePending(t)
 
-	var approved models.User
+	var approved models.MemberDetail
 	h.as(admin).post("/api/admin/join-requests/"+pending.ID.String()+"/approve", nil).
 		expect(http.StatusOK).decode(&approved)
 
@@ -66,7 +66,7 @@ func TestRejectJoinRequest_MarksTheUserRejected(t *testing.T) {
 	admin := makeAdmin(t)
 	pending := makePending(t)
 
-	var rejected models.User
+	var rejected models.MemberDetail
 	h.as(admin).post("/api/admin/join-requests/"+pending.ID.String()+"/reject", nil).
 		expect(http.StatusOK).decode(&rejected)
 
@@ -80,7 +80,7 @@ func TestUpdateUserRole_PromotesAPlayerToAdmin(t *testing.T) {
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	var promoted models.User
+	var promoted models.MemberDetail
 	h.as(admin).put("/api/admin/users/"+player.ID.String()+"/role",
 		map[string]string{"role": "admin"}).expect(http.StatusOK).decode(&promoted)
 

@@ -18,7 +18,7 @@ func TestInviteMember_CreatesAnApprovedMember(t *testing.T) {
 	h := newHarness(t)
 	admin := makeAdmin(t)
 
-	var invited models.User
+	var invited models.MemberDetail
 	h.as(admin).post("/api/admin/users", map[string]any{
 		"email":        "Newcomer@Example.com",
 		"name":         "Wei Zhang",
@@ -33,7 +33,7 @@ func TestInviteMember_CreatesAnApprovedMember(t *testing.T) {
 		t.Fatalf("expected an approved player, got status=%s role=%s",
 			invited.MembershipStatus, invited.Role)
 	}
-	if invited.HasSignedIn() {
+	if invited.HasSignedIn {
 		t.Fatal("an invited member has not signed in yet")
 	}
 }
@@ -64,7 +64,7 @@ func TestListMembers_ShowsEveryStatusUnlikeTheClubList(t *testing.T) {
 	makePending(t)
 	makePlayer(t)
 
-	var all []models.User
+	var all []models.MemberDetail
 	h.as(admin).get("/api/admin/users").expect(http.StatusOK).decode(&all)
 	if len(all) != 3 {
 		t.Fatalf("expected the admin list to include the pending user, got %d", len(all))
@@ -82,7 +82,7 @@ func TestUpdateMember_EditsDetails(t *testing.T) {
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	var updated models.User
+	var updated models.MemberDetail
 	h.as(admin).put("/api/admin/users/"+player.ID.String(), map[string]any{
 		"nickname":     "Smash",
 		"phone_number": "+61400111222",
@@ -129,7 +129,7 @@ func TestRemoveMember_RevokesAccessWithoutDeleting(t *testing.T) {
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	var removed models.User
+	var removed models.MemberDetail
 	h.as(admin).del("/api/admin/users/" + player.ID.String()).
 		expect(http.StatusOK).decode(&removed)
 
@@ -138,16 +138,16 @@ func TestRemoveMember_RevokesAccessWithoutDeleting(t *testing.T) {
 	}
 
 	// The row is still there to be listed and reinstated.
-	var all []models.User
+	var all []models.MemberDetail
 	h.as(admin).get("/api/admin/users").expect(http.StatusOK).decode(&all)
 	if len(all) != 2 {
 		t.Fatalf("expected the removed member's row to survive, got %d users", len(all))
 	}
 
-	var back models.User
+	var back models.MemberDetail
 	h.as(admin).post("/api/admin/users/"+player.ID.String()+"/reinstate", nil).
 		expect(http.StatusOK).decode(&back)
-	if !back.IsApproved() {
+	if back.MembershipStatus != models.MembershipApproved {
 		t.Fatalf("expected reinstatement to approve, got %s", back.MembershipStatus)
 	}
 }
@@ -193,7 +193,7 @@ func TestUpdateMe_SetsAndClearsTheMembersOwnNickname(t *testing.T) {
 		t.Fatalf("failed to name the player: %v", err)
 	}
 
-	var updated models.User
+	var updated models.MemberDetail
 	h.as(player).put("/api/users/me", map[string]any{"nickname": "Smash"}).
 		expect(http.StatusOK).decode(&updated)
 	if updated.Nickname != "Smash" {
@@ -203,9 +203,9 @@ func TestUpdateMe_SetsAndClearsTheMembersOwnNickname(t *testing.T) {
 	// Clearing it is allowed; the first name takes over.
 	h.as(player).put("/api/users/me", map[string]any{"nickname": ""}).
 		expect(http.StatusOK).decode(&updated)
-	if updated.Nickname != "" || updated.DisplayName() != "Priya" {
+	if updated.Nickname != "" || updated.DisplayName != "Priya" {
 		t.Fatalf("expected a fall back to the first name, got %q/%q",
-			updated.Nickname, updated.DisplayName())
+			updated.Nickname, updated.DisplayName)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestUpdateMe_DoesNotBlankTheFieldItWasNotSent(t *testing.T) {
 	h := newHarness(t)
 	player := makePlayer(t)
 
-	var updated models.User
+	var updated models.MemberDetail
 	h.as(player).put("/api/users/me", map[string]any{"nickname": "Ace"}).
 		expect(http.StatusOK).decode(&updated)
 	h.as(player).put("/api/users/me", map[string]any{"phone_number": "+61400000000"}).

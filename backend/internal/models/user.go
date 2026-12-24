@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -44,19 +45,116 @@ func NewInvitePlaceholder() string {
 	return InvitePlaceholderPrefix + uuid.NewString()
 }
 
+// User is the stored member row.
+//
+// Its JSON form is the public one: what any approved member may see of another.
+// Contact data and the identity-provider subject are tagged `json:"-"` and
+// MarshalJSON emits PublicMember, so a User that reaches a response by any
+// route (a new handler, a new Preload, a struct that nests one) is safe without
+// anyone remembering to convert it. The routes that are permitted more say so
+// by returning Detail() instead: the caller's own record and admin member
+// management.
+//
+// Do not embed User in a response struct. The embedded MarshalJSON is promoted
+// and would replace the outer struct's encoding.
 type User struct {
 	ID               uuid.UUID        `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	Auth0ID          string           `gorm:"size:255;uniqueIndex;not null" json:"auth0_id"`
-	Email            string           `gorm:"size:255;uniqueIndex;not null" json:"email"`
+	Auth0ID          string           `gorm:"size:255;uniqueIndex;not null" json:"-"`
+	Email            string           `gorm:"size:255;uniqueIndex;not null" json:"-"`
 	Name             string           `gorm:"size:255;not null" json:"name"`
 	Nickname         string           `gorm:"size:100" json:"nickname"`
 	ProfilePicture   string           `gorm:"type:text" json:"profile_picture"`
-	PhoneNumber      string           `gorm:"size:50" json:"phone_number"`
-	Role             UserRole         `gorm:"size:50;not null;default:'pending'" json:"role"`
-	IsPlayer         bool             `gorm:"default:true" json:"is_player"`
-	MembershipStatus MembershipStatus `gorm:"size:50;default:'pending'" json:"membership_status"`
+	PhoneNumber      string           `gorm:"size:50" json:"-"`
+	Role             UserRole         `gorm:"size:50;not null;default:'pending'" json:"-"`
+	IsPlayer         bool             `gorm:"default:true" json:"-"`
+	MembershipStatus MembershipStatus `gorm:"size:50;default:'pending'" json:"-"`
+	CreatedAt        time.Time        `json:"-"`
+	UpdatedAt        time.Time        `json:"-"`
+}
+
+// PublicMember is what one approved member may see of another: enough to name
+// them and draw their avatar, and nothing that reaches them outside the club.
+type PublicMember struct {
+	ID uuid.UUID `json:"id"`
+	// Name is the full name. Score entry uses it to tell apart two members who
+	// share a first name.
+	Name     string `json:"name"`
+	Nickname string `json:"nickname"`
+	// DisplayName is computed here so a screen never has to derive one, and
+	// never has a reason to reach for another field when a name is missing.
+	DisplayName    string `json:"display_name"`
+	ProfilePicture string `json:"profile_picture"`
+}
+
+// MemberDetail is the full member record, contact data included. Only two kinds
+// of route may return it: the caller's own record, and admin member management.
+// The identity-provider subject is not in it; HasSignedIn carries the one fact
+// a screen needs from it.
+type MemberDetail struct {
+	ID               uuid.UUID        `json:"id"`
+	Email            string           `json:"email"`
+	Name             string           `json:"name"`
+	Nickname         string           `json:"nickname"`
+	DisplayName      string           `json:"display_name"`
+	ProfilePicture   string           `json:"profile_picture"`
+	PhoneNumber      string           `json:"phone_number"`
+	Role             UserRole         `json:"role"`
+	IsPlayer         bool             `json:"is_player"`
+	MembershipStatus MembershipStatus `json:"membership_status"`
+	HasSignedIn      bool             `json:"has_signed_in"`
 	CreatedAt        time.Time        `json:"created_at"`
 	UpdatedAt        time.Time        `json:"updated_at"`
+}
+
+// FallbackDisplayName stands in for a member who has neither a nickname nor a
+// name, so no screen is tempted to show an email address instead.
+const FallbackDisplayName = "Member"
+
+// Public is the form of this member that other approved members may see.
+func (u User) Public() PublicMember {
+	display := u.DisplayName()
+	if display == "" {
+		display = FallbackDisplayName
+	}
+	return PublicMember{
+		ID: u.ID, Name: u.Name, Nickname: u.Nickname, DisplayName: display, ProfilePicture: u.ProfilePicture,
+	}
+}
+
+// Detail is the full record, for the member themselves and for admins.
+func (u User) Detail() MemberDetail {
+	public := u.Public()
+	return MemberDetail{
+		ID: u.ID, Email: u.Email, Name: u.Name, Nickname: u.Nickname, DisplayName: public.DisplayName,
+		ProfilePicture: u.ProfilePicture, PhoneNumber: u.PhoneNumber, Role: u.Role, IsPlayer: u.IsPlayer,
+		MembershipStatus: u.MembershipStatus, HasSignedIn: u.HasSignedIn(),
+		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+	}
+}
+
+// Details converts a list for an admin roster.
+func Details(users []User) []MemberDetail {
+	out := make([]MemberDetail, len(users))
+	for i, user := range users {
+		out[i] = user.Detail()
+	}
+	return out
+}
+
+// MarshalJSON makes the public form the only one a User can encode to.
+func (u User) MarshalJSON() ([]byte, error) {
+	return json.Marshal(u.Public())
+}
+
+// NameFromProfile cleans a name an identity provider supplied. Providers send
+// the email address as the name when they have no other, and a name is shown to
+// every member, so only the part before the "@" is kept.
+func NameFromProfile(name string) string {
+	name = strings.TrimSpace(name)
+	if local, _, isAddress := strings.Cut(name, "@"); isAddress {
+		return strings.TrimSpace(local)
+	}
+	return name
 }
 
 func (u *User) BeforeCreate(tx *gorm.DB) error {

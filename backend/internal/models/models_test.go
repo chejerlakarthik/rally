@@ -1,6 +1,9 @@
 package models
 
 import (
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +183,88 @@ func TestModelBeforeCreateHooks(t *testing.T) {
 	}
 	if announcement.SentAt.IsZero() {
 		t.Error("expected announcement SentAt to be set")
+	}
+}
+
+// KAR-15: a User must not be able to encode its contact data or its
+// identity-provider subject, however it reaches a response.
+func TestUserJSON_IsThePublicShapeOnly(t *testing.T) {
+	user := User{
+		ID: uuid.New(), Auth0ID: "auth0|subject", Email: "jo@example.com", PhoneNumber: "+61400000000",
+		Name: "Jo Bloggs", Nickname: "JB", ProfilePicture: "https://example.com/jo.png",
+		Role: RoleAdmin, MembershipStatus: MembershipApproved,
+	}
+	type wrapper struct {
+		Direct  User       `json:"direct"`
+		Pointer *User      `json:"pointer"`
+		List    []User     `json:"list"`
+		Nested  *RSVP      `json:"nested"`
+		Guest   *GuestRSVP `json:"guest"`
+	}
+	raw, err := json.Marshal(wrapper{
+		Direct: user, Pointer: &user, List: []User{user},
+		Nested: &RSVP{User: &user}, Guest: &GuestRSVP{ChargedToUser: &user},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"auth0|subject", "jo@example.com", "+61400000000", `"email"`, `"phone_number"`, `"auth0_id"`, `"role"`, `"membership_status"`} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Errorf("encoded user contains %s: %s", forbidden, raw)
+		}
+	}
+
+	var direct map[string]any
+	single, _ := json.Marshal(user)
+	if err := json.Unmarshal(single, &direct); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"id": user.ID.String(), "name": "Jo Bloggs", "nickname": "JB", "display_name": "JB",
+		"profile_picture": "https://example.com/jo.png",
+	}
+	if !reflect.DeepEqual(direct, want) {
+		t.Errorf("public shape = %v, want %v", direct, want)
+	}
+
+	// A type alias is the usual way to sidestep MarshalJSON; the struct tags
+	// alone must still hold the line.
+	type plain User
+	aliased, _ := json.Marshal(plain(user))
+	for _, forbidden := range []string{"auth0|subject", "jo@example.com", "+61400000000"} {
+		if strings.Contains(string(aliased), forbidden) {
+			t.Errorf("struct tags alone expose %s: %s", forbidden, aliased)
+		}
+	}
+}
+
+func TestUserDetail_CarriesContactDataButNeverTheSubject(t *testing.T) {
+	signedIn := User{Auth0ID: "auth0|subject", Email: "jo@example.com", PhoneNumber: "+61400000000", Name: "Jo Bloggs"}
+	raw, _ := json.Marshal(signedIn.Detail())
+	for _, wanted := range []string{`"email":"jo@example.com"`, `"phone_number":"+61400000000"`, `"has_signed_in":true`, `"display_name":"Jo"`} {
+		if !strings.Contains(string(raw), wanted) {
+			t.Errorf("detail is missing %s: %s", wanted, raw)
+		}
+	}
+	if strings.Contains(string(raw), "auth0") {
+		t.Errorf("detail exposes the identity subject: %s", raw)
+	}
+	invited := User{Auth0ID: NewInvitePlaceholder(), Email: "new@example.com", Name: "New Member"}
+	if invited.Detail().HasSignedIn {
+		t.Error("an unclaimed invite reports has_signed_in")
+	}
+}
+
+func TestPublicDisplayName_NeverFallsBackToAnAddress(t *testing.T) {
+	nameless := User{Email: "nameless@example.com"}
+	if got := nameless.Public().DisplayName; got != FallbackDisplayName {
+		t.Errorf("display name = %q, want %q", got, FallbackDisplayName)
+	}
+	for in, want := range map[string]string{
+		"jo.bloggs@example.com": "jo.bloggs", " Jo Bloggs ": "Jo Bloggs", "": "", "@example.com": "",
+	} {
+		if got := NameFromProfile(in); got != want {
+			t.Errorf("NameFromProfile(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
