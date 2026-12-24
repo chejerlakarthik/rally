@@ -70,7 +70,6 @@ func run() (runErr error) {
 	// Initialize notifications independently of RSVP capacity and waitlist promotion.
 	notificationService := services.NewNotificationService(services.NotificationConfig{
 		Disabled:            cfg.NotificationsDisabled,
-		DisabledAllowEmail:  cfg.NotificationsDisabledAllowEmail,
 		FirebaseCredentials: cfg.FirebaseCredentials,
 		FirebaseProjectID:   cfg.FirebaseProjectID,
 		FrontendURL:         cfg.FrontendURL,
@@ -110,6 +109,7 @@ func run() (runErr error) {
 	settlementHandler := handlers.NewSettlementHandler(settlementService)
 	expenseService := services.NewExpenseService(settlementService, ledgerService)
 	expenseHandler := handlers.NewExpenseHandler(expenseService)
+	sharedExpenseHandler := handlers.NewSharedExpenseHandler(services.NewSharedExpenseService(ledgerService, notificationService))
 	var planner assistant.Planner
 	var transcriber assistant.Transcriber
 	if cfg.GroqAPIKey != "" {
@@ -164,6 +164,7 @@ func run() (runErr error) {
 		adminHandler.RegisterMemberPushRoutes(protected)
 		notificationHandler.RegisterAdminRoutes(protected)
 		expenseHandler.RegisterRoutes(protected)
+		sharedExpenseHandler.RegisterRoutes(protected)
 		assistantHandler.RegisterRoutes(protected)
 		handlers.NewGameHandler(services.NewGameService()).RegisterRoutes(protected)
 		{

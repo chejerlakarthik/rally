@@ -192,8 +192,6 @@ export interface UpdateSessionInput {
 // are only divided by 100 at the point of display. Nothing in the frontend
 // does arithmetic on dollars.
 
-export type AccountKind = 'player' | 'bank' | 'court_credit' | 'shuttle_stock' | 'surplus';
-
 export type BalanceState = 'ok' | 'low' | 'negative';
 
 export type TransactionKind =
@@ -204,6 +202,7 @@ export type TransactionKind =
   | 'shuttle_purchase'
   | 'session_settlement'
   | 'opening_balance'
+  | 'shared_expense'
 	| 'splitwise_import'
 	| 'import_assets'
   | 'reversal';
@@ -219,13 +218,6 @@ export interface BalanceCorrection {
   created_by: string;
   actor_name: string;
   created_at: string;
-}
-
-export interface Account {
-  id: string;
-  kind: AccountKind;
-  user_id?: string;
-  name: string;
 }
 
 export interface PlayerBalance {
@@ -281,10 +273,11 @@ export interface AssetPurchase extends Transaction {
 
 export interface LedgerEntryView {
   id: string;
+  transaction_id: string; // shared by every member's row of one transaction
   occurred_at: string;
   kind: TransactionKind;
   description: string;
-  category: 'topup' | 'session' | 'food' | 'entertainment' | 'shuttles' | 'court_credit' | 'transfer' | 'withdrawal' | 'reversal' | 'opening_balance' | 'other';
+  category: 'topup' | 'session' | 'food' | 'coffee' | 'entertainment' | 'shuttles' | 'court_credit' | 'transfer' | 'withdrawal' | 'reversal' | 'opening_balance' | 'other';
   source?: 'splitwise';
   member_name: string;
   user_id?: string;
@@ -300,6 +293,110 @@ export interface LedgerActivityView {
   occurred_at: string;
   entry?: LedgerEntryView;
   game?: LedgerGameView;
+  expense?: LedgerExpenseView;
+}
+
+// --- Amend and reverse (spec 018) -------------------------------------------
+
+/** One member's amount before and after an amend or reversal. A missing member counts as $0. */
+export interface CorrectionChange {
+  user_id: string;
+  member_name: string;
+  old_cents: number;
+  new_cents: number;
+  /** What the member paid for a shared expense (the payer); 0 for everyone else and for settlements. */
+  old_paid_cents?: number;
+  new_paid_cents?: number;
+}
+
+/** One step in a chain's history, listed newest first. */
+export interface CorrectionHistoryItem {
+  action: 'amended' | 'reversed';
+  recorded_at: string;
+  actor_name: string;
+  reason: string;
+  old_total_cents: number;
+  new_total_cents?: number;
+  changes: CorrectionChange[];
+}
+
+/** A shared expense chain as one ledger row. */
+export interface LedgerExpenseView {
+  transaction_id: string;
+  description: string;
+  occurred_on: string; // YYYY-MM-DD, Sydney
+  /** Not in the 018 contract; when present it picks the row icon, as on single entries. */
+  category?: LedgerEntryView['category'];
+  total_cents: number;
+  payer: { user_id?: string; name: string; bank: boolean };
+  split_method: SplitMethod;
+  reversed: boolean;
+  amended: boolean;
+  reason?: string;
+  shares_available: boolean;
+  shares: Array<{
+    id: string;
+    /** null for a share the server cannot tie to a member. */
+    user_id?: string | null;
+    member_name: string;
+    inactive: boolean;
+    share_cents: number;
+    paid_cents: number;
+    amount_cents: number;
+    balance_after_cents: number;
+  }>;
+  history?: CorrectionHistoryItem[];
+}
+
+export interface AmendSeed {
+  kind: TransactionKind;
+  transaction_id: string;
+  /** False when the transaction is not the current version of its chain. */
+  actionable: boolean;
+  settlement?: {
+    session_id: string;
+    session_title: string;
+    settlement_id: string;
+    /** The settlement request shape. `name` on a line is optional extra the form uses if sent. */
+    input: Omit<SettlementInput, 'lines'> & { lines?: Array<Omit<ChargeLine, 'amount_cents'>> };
+  };
+  expense?: { input: SharedExpenseInput; from_ledger: boolean };
+}
+
+export interface AssetSnapshot {
+  bank_cents: number;
+  court_credit_cents: number;
+  shuttle_units: number;
+  shuttle_value_cents: number;
+}
+
+export interface AmendRequest {
+  settlement?: SettlementInput;
+  expense?: SharedExpenseInput;
+}
+
+export interface AmendPreview {
+  kind: TransactionKind;
+  transaction_id: string;
+  fingerprint: string;
+  title: string;
+  old_total_cents: number;
+  new_total_cents: number;
+  changes: CorrectionChange[];
+  assets: { before: AssetSnapshot; after: AssetSnapshot };
+  settlement_preview?: SettlementPreview;
+  expense_preview?: SharedExpensePreview;
+}
+
+export interface AmendResult {
+  replacement: Transaction;
+  reversal: Transaction;
+}
+
+/** Sent with every amend and reverse: the reason is shown in the ledger. */
+export interface CorrectionRequest {
+  reason: string;
+  request_id: string;
 }
 
 export interface LedgerGameView {
@@ -311,6 +408,12 @@ export interface LedgerGameView {
   total_charged_cents: number;
   reversed: boolean;
   source_count: number;
+  /** The chain's current version, which is what Amend and Reverse act on. */
+  transaction_id?: string;
+  settlement_id?: string;
+  amended?: boolean;
+  reason?: string;
+  history?: CorrectionHistoryItem[];
   shares: Array<{
     id: string;
     user_id?: string;
@@ -321,6 +424,8 @@ export interface LedgerGameView {
     amount_cents: number;
     balance_after_cents: number;
     guest_names?: string[];
+    /** Only on an earlier version: an amend removed this member, so the share is $0. */
+    former?: boolean;
   }>;
 }
 
@@ -361,6 +466,7 @@ export interface SettlementBand {
 }
 
 export interface ChargeLine {
+  hours_played?: number[];
   user_id: string;
   name?: string;
   guest_name?: string;
@@ -380,10 +486,14 @@ export interface SettlementRates {
 }
 
 export interface SettlementInput extends Partial<SettlementRates> {
+  per_hour?: boolean;
+  expected_preview?: string;
   lines?: Array<Omit<ChargeLine, 'amount_cents' | 'name'>>;
 }
 
 export interface SettlementPreview {
+  hour_bands?: SettlementBand[];
+  fingerprint?: string;
   bands: { base: SettlementBand; extra: SettlementBand | null };
   totals: {
     court_cents: number;
@@ -418,9 +528,16 @@ export interface SettlementView extends SettlementPreview {
   rates: SettlementRates;
   settled_at: string;
   reversed_at: string | null;
+  /** Spec 018: the live settlement's transaction, and its chain. */
+  transaction_id?: string;
+  amended?: boolean;
+  reason?: string;
+  history?: CorrectionHistoryItem[];
 }
 
 export interface PastSession {
+  /** Stored native session state; absent for imported history. */
+  status?: SessionStatus;
   imported_date?: string;
   date_basis?: 'title' | 'recorded';
   session_id: string;
@@ -524,4 +641,38 @@ export interface RSVPReminderBatch extends RSVPReminderPreview {
   queued_count: number;
   suppressed_count: number;
   created_at: string;
+}
+
+export type SplitMethod = 'equal' | 'exact' | 'shares';
+
+export interface SharedExpenseParticipant {
+  user_id: string;
+  amount_cents?: number; // exact only
+  weight?: number; // shares only
+}
+
+/** A non-session bill, such as a meal or a coffee, split between members. */
+export interface SharedExpenseInput {
+  request_id?: string; // required to confirm: one per reviewed bill, reused on retry
+  description: string;
+  occurred_on: string; // YYYY-MM-DD, Sydney
+  total_cents: number;
+  payer_user_id: string | null; // null: the club bank paid
+  split_method: SplitMethod;
+  participants: SharedExpenseParticipant[];
+  expected_preview?: string;
+}
+
+export interface SharedExpenseLine {
+  user_id: string;
+  name: string;
+  share_cents: number; // what they owe
+  net_cents: number; // the movement on their account
+}
+
+export interface SharedExpensePreview {
+  input: SharedExpenseInput;
+  payer_name: string;
+  lines: SharedExpenseLine[];
+  fingerprint: string;
 }

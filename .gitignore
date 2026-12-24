@@ -5,6 +5,7 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
+frontend/.firebase/
 
 # Environment files (NEVER commit secrets)
 .env
@@ -63,6 +64,7 @@ infrastructure/.terraform.lock.hcl
 infrastructure/*.tfstate
 infrastructure/*.tfstate.backup
 infrastructure/*.tfplan
+infrastructure/tfplan
 infrastructure/terraform.tfvars
 
 # PR screenshots are uploaded as attachments, never committed.

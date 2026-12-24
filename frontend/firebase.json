@@ -14,7 +14,7 @@
     ],
     "headers": [
       {
-        "source": "**/*.@(js|css)",
+        "source": "/assets/**/*.@(js|css)",
         "headers": [
           {
             "key": "Cache-Control",
@@ -32,7 +32,7 @@
         ]
       },
       {
-        "source": "/firebase-messaging-sw.js",
+        "source": "/@(sw|firebase-messaging-sw|purge-api-cache).js",
         "headers": [
           {
             "key": "Cache-Control",

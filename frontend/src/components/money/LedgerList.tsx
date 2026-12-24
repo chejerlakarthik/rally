@@ -1,29 +1,19 @@
-import { ArrowLeftRight, ArrowUpRight, Clapperboard, Landmark, PiggyBank, ReceiptText, RotateCcw, Split, Utensils } from 'lucide-react';
+import { Split } from 'lucide-react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { formatCents } from './format';
-import ShuttleIcon from './ShuttleIcon';
-import LedgerGameRow from './LedgerGameRow';
+import { CATEGORIES } from './categories';
+import LedgerGroupRow from './LedgerGroupRow';
 import type { LedgerActivityView } from '../../types';
 
-const CATEGORIES = {
-  topup: { label: 'Top-up', Icon: PiggyBank, style: 'bg-emerald-50 text-emerald-700' },
-  session: { label: 'Session', Icon: ShuttleIcon, style: 'bg-primary-50 text-primary-700' },
-  food: { label: 'Food and drink', Icon: Utensils, style: 'bg-orange-50 text-orange-700' },
-  entertainment: { label: 'Entertainment', Icon: Clapperboard, style: 'bg-violet-50 text-violet-700' },
-  shuttles: { label: 'Shuttles', Icon: ShuttleIcon, style: 'bg-primary-50 text-primary-700' },
-  court_credit: { label: 'Court credit', Icon: Landmark, style: 'bg-sky-50 text-sky-700' },
-  transfer: { label: 'Member transfer', Icon: ArrowLeftRight, style: 'bg-slate-100 text-slate-600' },
-  withdrawal: { label: 'Paid out', Icon: ArrowUpRight, style: 'bg-slate-100 text-slate-600' },
-  reversal: { label: 'Reversal', Icon: RotateCcw, style: 'bg-slate-100 text-slate-600' },
-  opening_balance: { label: 'Opening balance', Icon: ReceiptText, style: 'bg-slate-100 text-slate-600' },
-  other: { label: 'Other transaction', Icon: ReceiptText, style: 'bg-slate-100 text-slate-600' },
-};
-
-export default function LedgerList({ entries, showMember = false, userId }: { entries: LedgerActivityView[]; showMember?: boolean; userId?: string }) {
+/**
+ * `onChanged` is passed only for an admin: it turns on Amend and Reverse for
+ * session games and shared expenses, and runs after either succeeds.
+ */
+export default function LedgerList({ entries, showMember = false, userId, onChanged }: { entries: LedgerActivityView[]; showMember?: boolean; userId?: string; onChanged?: () => void }) {
   return (
     <ul aria-label="Transactions" className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
       {entries.map((activity) => {
-        if (activity.game) return <LedgerGameRow key={activity.id} id={activity.id} game={activity.game} occurredAt={activity.occurred_at} userId={userId} mineOnly={!showMember} />;
+        if (activity.game || activity.expense) return <LedgerGroupRow key={activity.id} activity={activity} userId={userId} mineOnly={!showMember} onChanged={onChanged} />;
         const entry = activity.entry;
         if (!entry) return null;
         const isCredit = entry.amount_cents >= 0;

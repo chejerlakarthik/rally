@@ -259,3 +259,45 @@ func TestMemberMoneyTransactionLinksAndOperationValidation(t *testing.T) {
 		}
 	}
 }
+
+// Spec 018 widens the action check with amend_transaction. A database created
+// before then has the old check, which the migration must replace in place.
+func TestMemberMoneyMigrationAddsAmendAction(t *testing.T) {
+	requireDB(t)
+	actor, original := moneyFixture(t)
+	for _, sql := range []string{
+		`ALTER TABLE money_operations DROP CONSTRAINT money_operations_action_target`,
+		`ALTER TABLE money_operations ADD CONSTRAINT money_operations_action_target CHECK (
+			(action = 'create_shared_expense' AND target_transaction_id IS NULL)
+			OR (action IN ('correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement') AND target_transaction_id IS NOT NULL))`,
+	} {
+		if err := database.DB.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertAmend := func(tx *gorm.DB) error {
+		id := uuid.New()
+		if err := tx.Exec(`INSERT INTO money_operations
+			(id, actor_id, action, target_transaction_id, payload_hash, canonical_payload, created_at)
+			VALUES (?, ?, 'amend_transaction', ?, ?, '{}'::jsonb, clock_timestamp())`,
+			id, actor.ID, original.ID, strings.Repeat("b", 64)).Error; err != nil {
+			return err
+		}
+		return completeOperation(tx, id)
+	}
+	if err := database.DB.Transaction(insertAmend); err == nil {
+		t.Fatal("the old check accepted amend_transaction")
+	}
+	for i := 0; i < 2; i++ {
+		if err := database.Migrate(); err != nil {
+			t.Fatalf("migration run %d: %v", i+1, err)
+		}
+	}
+	if err := database.DB.Transaction(insertAmend); err != nil {
+		t.Fatalf("migrated check refused amend_transaction: %v", err)
+	}
+	var count int64
+	if err := database.DB.Raw(`SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'money_operations'::regclass AND conname = 'money_operations_action_target'`).Scan(&count).Error; err != nil || count != 1 {
+		t.Fatalf("action checks = %d: %v", count, err)
+	}
+}

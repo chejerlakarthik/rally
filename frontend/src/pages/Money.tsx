@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Loader2, PiggyBank, ReceiptText } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
 import BalancesList from '../components/money/BalancesList';
@@ -106,22 +106,38 @@ export default function Money() {
 
       {activeTab === 'balances' && (
         <div className="space-y-6">
+          {isAdmin && (
+            <FormDisclosure
+              label="Record top-up"
+              icon={<PiggyBank aria-hidden="true" className="h-5 w-5 text-emerald-700" />}
+              adjacentAction={
+                <Link className="btn-outline gap-2" to="/admin/expenses/new">
+                  <ReceiptText aria-hidden="true" className="h-5 w-5 text-amber-700" />
+                  Record expense
+                </Link>
+              }
+              successMessage="Top-up recorded."
+              onRecorded={() => {
+                window.dispatchEvent(new Event('rally:balances-changed'));
+                void load();
+              }}
+            >
+              {(actions) => <TopupForm members={balances} {...actions} />}
+            </FormDisclosure>
+          )}
           <BalancesList
             balances={balances}
             lowThresholdCents={lowThreshold}
             currentUserId={user?.id}
             canNudge={isAdmin}
           />
-          {isAdmin && <FormDisclosure label="Record top-up" successMessage="Top-up recorded." onRecorded={() => {
-            window.dispatchEvent(new Event('rally:balances-changed'));
-            void load();
-          }}>
-            {(actions) => <TopupForm members={balances} {...actions} />}
-          </FormDisclosure>}
         </div>
       )}
 
-      {activeTab === 'ledger' && <LedgerBrowser userId={user?.id} revision={revision} />}
+      {activeTab === 'ledger' && <LedgerBrowser userId={user?.id} revision={revision} canReverse={isAdmin} onChanged={() => {
+        window.dispatchEvent(new Event('rally:balances-changed'));
+        void load();
+      }} />}
 
       {activeTab === 'analytics' && <SpendAnalytics />}
 

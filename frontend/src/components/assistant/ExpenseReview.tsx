@@ -7,7 +7,7 @@ import type { ExpensePreview } from '../../types';
 import { formatCents } from '../money/format';
 import { assistantError, assistantErrorCode } from './errors';
 
-export default function ExpenseReview({ preview, onRefresh, onEdit }: { preview: ExpensePreview; onRefresh: (next: ExpensePreview) => void; onEdit?: () => void }) {
+export default function ExpenseReview({ preview, onRefresh, onEdit, onSavingChange }: { preview: ExpensePreview; onRefresh: (next: ExpensePreview) => void; onEdit?: () => void; onSavingChange?: (saving: boolean) => void }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
@@ -17,7 +17,7 @@ export default function ExpenseReview({ preview, onRefresh, onEdit }: { preview:
   const mixedAttendance = input.total_hours === 3 && settlement.lines.some((line) => !line.in_extra);
   const confirm = async () => {
     if (locked.current || saved || blocked) return;
-    locked.current = true; setSaving(true); setError('');
+    locked.current = true; setSaving(true); onSavingChange?.(true); setError('');
     try {
       await api.confirmExpense(session.id, { ...input, expected_preview: preview.fingerprint });
       setSaved(true);
@@ -30,7 +30,7 @@ export default function ExpenseReview({ preview, onRefresh, onEdit }: { preview:
         catch (refreshError) { setError(assistantError(refreshError, 'Could not refresh the preview. Open the form to try again.')); }
       }
       if (assistantErrorCode(err) === 'session_already_settled') setBlocked(true);
-    } finally { locked.current = false; setSaving(false); }
+    } finally { locked.current = false; setSaving(false); onSavingChange?.(false); }
   };
 
   if (saved) return <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-3">

@@ -1,3 +1,4 @@
+import ThemeSwitch from '../components/ui/ThemeSwitch';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Calendar, Wallet } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
@@ -7,7 +8,10 @@ export default function Welcome() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 sm:py-16">
       <div className="mx-auto max-w-xl">
-        <Link to="/" className="mb-8 inline-flex items-center gap-3 text-lg font-bold text-slate-900"><img src="/badminton.svg" alt="" className="h-10 w-10" />Rally</Link>
+        <div className="mb-8 flex items-center">
+          <Link to="/" className="inline-flex items-center gap-3 text-lg font-bold text-slate-900"><img src="/badminton.svg" alt="" className="h-10 w-10" />Rally</Link>
+          <ThemeSwitch />
+        </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-9">
           <p className="text-sm font-medium text-primary-700">Your club invitation</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">{isAuthenticated && isApproved ? 'You’re ready to play.' : 'Welcome to Rally'}</h1>
