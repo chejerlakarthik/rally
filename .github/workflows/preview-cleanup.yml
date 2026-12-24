@@ -64,10 +64,12 @@ jobs:
           verify_neon_branch_absent "pr-${PR_NUMBER}"
 
       - name: Authenticate to Google Cloud (backend)
+        id: backend-auth
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
           service_account: ${{ secrets.BACKEND_SA_EMAIL }}
+          create_credentials_file: true
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v3
@@ -81,15 +83,6 @@ jobs:
             --project ${{ env.GCP_PROJECT_ID }} \
             --region ${{ env.GCP_REGION }} \
             --remove-tags pr-${{ github.event.pull_request.number }}
-
-      - name: Verify the Cloud Run tag is gone
-        id: cloud-run-verify
-        continue-on-error: true
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          source .github/scripts/preview-cleanup.sh
-          verify_cloud_run_tag_absent "pr-${PR_NUMBER}"
 
       - name: Delete the private preview scheduler and worker
         id: worker-cleanup
@@ -140,17 +133,15 @@ jobs:
       - name: Verify the preview is gone
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.frontend-auth.outputs.credentials_file_path }}
+          BACKEND_CREDENTIALS: ${{ steps.backend-auth.outputs.credentials_file_path }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           source .github/scripts/hosting-channels.sh
+          source .github/scripts/preview-cleanup.sh
           failed=0
           if [[ '${{ steps.neon-verify.outcome }}' != 'success' ]]; then
             echo '::error::Neon branch removal could not be verified.'
-            failed=1
-          fi
-          if [[ '${{ steps.cloud-run-verify.outcome }}' != 'success' ]]; then
-            echo '::error::Cloud Run tag removal could not be verified.'
             failed=1
           fi
           if [[ '${{ steps.worker-cleanup.outcome }}' == 'failure' ]]; then
@@ -158,16 +149,23 @@ jobs:
             failed=1
           fi
 
-          channels=$(list_channels) || {
+          if channels=$(list_channels); then
+            for channel in $channels; do
+              if channel_belongs_to_pr "$channel" "$PR_NUMBER"; then
+                echo "::error::Hosting preview channel ${channel} is still serving"
+                failed=1
+              fi
+            done
+          else
             echo "::error::could not list Hosting channels to verify against"
-            exit 1
-          }
-          for channel in $channels; do
-            if channel_belongs_to_pr "$channel" "$PR_NUMBER"; then
-              echo "::error::Hosting preview channel ${channel} is still serving"
-              failed=1
-            fi
-          done
+            failed=1
+          fi
+
+          # A deploy already in progress can reattach the tag during teardown.
+          if ! CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${BACKEND_CREDENTIALS:?}" \
+            verify_cloud_run_tag_absent "pr-${PR_NUMBER}"; then
+            failed=1
+          fi
 
           if [ "$failed" -eq 0 ]; then
             echo "Preview for PR #${PR_NUMBER} is fully torn down."
