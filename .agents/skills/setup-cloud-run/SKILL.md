@@ -65,8 +65,7 @@ gcloud run deploy SERVICE_NAME \
   --source . \
   --region REGION \
   --allow-unauthenticated \
-  --set-env-vars "GIN_MODE=release" \
-  --set-env-vars "TIMEZONE=Australia/Sydney"
+  --set-env-vars "GIN_MODE=release"
 ```
 
 After deployment, retrieve and display the service URL:

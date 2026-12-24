@@ -5,8 +5,58 @@ import (
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
 	"net/http"
+	"strings"
 	"testing"
 )
+
+func TestCancelUnplayedHTTP(t *testing.T) {
+	h := newHarness(t)
+	mountExpenses(h)
+	admin, player, pending := makeAdmin(t), makePlayer(t), makePending(t)
+	session := pastSession(t, h, admin)
+	path := fmt.Sprintf("/api/admin/sessions/%s/expense/cancel", session.ID)
+	for _, tc := range []struct {
+		user   *models.User
+		status int
+	}{{nil, 401}, {pending, 403}, {player, 403}} {
+		h.as(tc.user).post(path, map[string]any{}).expect(tc.status)
+	}
+	for _, body := range []map[string]any{{"reason": 5}, {"reason": strings.Repeat("界", 1001)}, {"unexpected": true}} {
+		h.as(admin).post(path, body).expect(400)
+	}
+	h.as(admin).post("/api/admin/sessions/invalid/expense/cancel", map[string]any{}).expect(400)
+	h.as(admin).post("/api/admin/sessions/00000000-0000-0000-0000-000000000001/expense/cancel", map[string]any{}).expect(404)
+	var cancelled models.Session
+	h.as(admin).post(path, map[string]any{"reason": "  No courts  "}).expect(200).decode(&cancelled)
+	if cancelled.Status != models.SessionStatusCancelled || cancelled.CancellationReason != "No courts" {
+		t.Fatalf("unexpected cancellation: %+v", cancelled)
+	}
+	h.as(admin).post(path, map[string]any{}).expect(200).decode(&cancelled)
+	if cancelled.CancellationReason != "No courts" {
+		t.Fatal("retry overwrote original reason")
+	}
+	var pendingExpenses struct {
+		Total int `json:"total"`
+	}
+	h.as(player).get("/api/sessions/unsettled").expect(200).decode(&pendingExpenses)
+	if pendingExpenses.Total != 0 {
+		t.Fatal("cancelled session still needs expenses")
+	}
+}
+
+func TestCancelUnplayedHTTPRejectsRecordedExpense(t *testing.T) {
+	h := newHarness(t)
+	mountExpenses(h)
+	admin, player := makeAdmin(t), makePlayer(t)
+	session := pastSession(t, h, admin)
+	path := fmt.Sprintf("/api/admin/sessions/%s/expense", session.ID)
+	body := map[string]any{"total_hours": 2, "shuttles_used": 0, "participant_ids": []string{player.ID.String()}}
+	var preview services.ExpensePreview
+	h.as(admin).post(path+"/preview", body).expect(200).decode(&preview)
+	body["expected_preview"] = preview.Fingerprint
+	h.as(admin).post(path, body).expect(201)
+	h.as(admin).post(path+"/cancel", map[string]any{}).expect(409)
+}
 
 func mountExpenses(h *harness) {
 	ledger := services.NewLedgerService()

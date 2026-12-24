@@ -42,7 +42,7 @@ test('explicit setup recovers from failed registration and disable survives relo
  await page.getByRole('button', { name: 'Check again' }).click();
  await expect(page.getByText('Device check complete.', { exact: true })).toBeVisible();
  await expect(page.getByRole('status', { name: 'Device push status' })).toHaveText('Enabled');
- expect(enrollments).toHaveLength(2);await expect(page.getByRole('switch')).toHaveCount(0);
+ expect(enrollments).toHaveLength(2);await expect(page.locator('#push-notifications').getByRole('switch')).toHaveCount(0);
  await page.getByRole('button', { name: 'Disable on this device' }).click();
  await expect(page.getByRole('status', { name: 'Device push status' })).toHaveText('Disabled');
  const count = refreshes.length; await page.reload();
@@ -59,7 +59,7 @@ test('existing registered token is silently retained and adopted regardless of o
  await page.route('**/api/users/me/push-devices/*/registration', route => json(route, device));
  await page.goto('/profile');
  await expect(page.getByRole('button', { name: 'Disable on this device' })).toBeVisible();expect(adopted).toBe(1);
- await expect(page.getByRole('switch')).toHaveCount(0);
+ await expect(page.locator('#push-notifications').getByRole('switch')).toHaveCount(0);
  await page.reload();await expect(page.getByRole('button', { name: 'Disable on this device' })).toBeVisible();expect(adopted).toBe(1);
 });
 

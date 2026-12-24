@@ -238,14 +238,14 @@ describe('Money', () => {
     mockAuth({ isAdmin: true });
     renderPage();
 
-    const nudge = await screen.findByRole('button', { name: 'Nudge Jono to top up' });
-    expect(screen.queryByRole('button', { name: 'Nudge Priya to top up' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Nudge Karthik to top up' })).not.toBeInTheDocument();
+    const nudge = await screen.findByRole('button', { name: 'Remind Jono to top up' });
+    expect(screen.queryByRole('button', { name: 'Remind Priya to top up' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remind Karthik to top up' })).not.toBeInTheDocument();
 
     await userEvent.click(nudge);
     await waitFor(() => expect(api.nudgeBalance).toHaveBeenCalledWith('u3', expect.any(String)));
     expect(await screen.findByText('Push nudge queued for Jono.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Nudge Jono to top up' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Recorded' })).toBeDisabled();
   });
 
   it('explains when a nudge is saved without push delivery', async () => {
@@ -256,7 +256,7 @@ describe('Money', () => {
     });
     renderPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Nudge Jono to top up' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Remind Jono to top up' }));
     expect(await screen.findByText("Jono's reminder is recorded in Rally; push is suppressed or unavailable.")).toBeInTheDocument();
   });
 

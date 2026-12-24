@@ -192,8 +192,6 @@ export interface UpdateSessionInput {
 // are only divided by 100 at the point of display. Nothing in the frontend
 // does arithmetic on dollars.
 
-export type AccountKind = 'player' | 'bank' | 'court_credit' | 'shuttle_stock' | 'surplus';
-
 export type BalanceState = 'ok' | 'low' | 'negative';
 
 export type TransactionKind =
@@ -220,13 +218,6 @@ export interface BalanceCorrection {
   created_by: string;
   actor_name: string;
   created_at: string;
-}
-
-export interface Account {
-  id: string;
-  kind: AccountKind;
-  user_id?: string;
-  name: string;
 }
 
 export interface PlayerBalance {
@@ -297,11 +288,138 @@ export interface LedgerEntryView {
   reversed: boolean;
 }
 
+export type LedgerTypeFilter = 'all' | 'session' | 'topup' | 'shared_expense';
+
+export interface TopupFields {
+  user_id: string;
+  amount_cents: number;
+  occurred_on: string;
+  description: string;
+}
+
 export interface LedgerActivityView {
   id: string;
   occurred_at: string;
   entry?: LedgerEntryView;
   game?: LedgerGameView;
+  expense?: LedgerExpenseView;
+  topup_history?: CorrectionHistoryItem[];
+}
+
+// --- Amend and reverse (spec 018) -------------------------------------------
+
+/** One member's amount before and after an amend or reversal. A missing member counts as $0. */
+export interface CorrectionChange {
+  user_id: string;
+  member_name: string;
+  old_cents: number;
+  new_cents: number;
+  /** What the member paid for a shared expense (the payer); 0 for everyone else and for settlements. */
+  old_paid_cents?: number;
+  new_paid_cents?: number;
+}
+
+interface TopupHistoryVersion {
+  transaction_id: string;
+  occurred_at: string;
+  description: string;
+}
+
+/** One step in a chain's history, listed newest first. */
+export interface CorrectionHistoryItem {
+  action: 'amended' | 'reversed';
+  recorded_at: string;
+  actor_name: string;
+  reason: string;
+  old_total_cents: number;
+  new_total_cents?: number;
+  changes: CorrectionChange[];
+  topup_before?: TopupHistoryVersion;
+  topup_after?: TopupHistoryVersion;
+}
+
+/** A shared expense chain as one ledger row. */
+export interface LedgerExpenseView {
+  transaction_id: string;
+  description: string;
+  occurred_on: string; // YYYY-MM-DD, Sydney
+  /** Not in the 018 contract; when present it picks the row icon, as on single entries. */
+  category?: LedgerEntryView['category'];
+  total_cents: number;
+  payer: { user_id?: string; name: string; bank: boolean };
+  split_method: SplitMethod;
+  reversed: boolean;
+  amended: boolean;
+  reason?: string;
+  shares_available: boolean;
+  shares: Array<{
+    id: string;
+    /** null for a share the server cannot tie to a member. */
+    user_id?: string | null;
+    member_name: string;
+    inactive: boolean;
+    share_cents: number;
+    paid_cents: number;
+    amount_cents: number;
+    balance_after_cents: number;
+  }>;
+  history?: CorrectionHistoryItem[];
+}
+
+export interface AmendSeed {
+  kind: TransactionKind;
+  transaction_id: string;
+  /** False when the transaction is not the current version of its chain. */
+  actionable: boolean;
+  settlement?: {
+    session_id: string;
+    session_title: string;
+    settlement_id: string;
+    /** The settlement request shape. `name` on a line is optional extra the form uses if sent. */
+    input: Omit<SettlementInput, 'lines'> & { lines?: Array<Omit<ChargeLine, 'amount_cents'>> };
+  };
+  expense?: { input: SharedExpenseInput; from_ledger: boolean };
+  topup?: { input: TopupFields; member_name: string };
+}
+
+export interface AssetSnapshot {
+  bank_cents: number;
+  court_credit_cents: number;
+  shuttle_units: number;
+  shuttle_value_cents: number;
+}
+
+export interface AmendRequest {
+  settlement?: SettlementInput;
+  expense?: SharedExpenseInput;
+  topup?: TopupFields;
+  topup_reversal?: boolean;
+}
+
+export interface AmendPreview {
+  kind: TransactionKind;
+  transaction_id: string;
+  fingerprint: string;
+  title: string;
+  old_total_cents: number;
+  new_total_cents: number;
+  changes: CorrectionChange[];
+  assets: { before: AssetSnapshot; after: AssetSnapshot };
+  settlement_preview?: SettlementPreview;
+  expense_preview?: SharedExpensePreview;
+  topup_balances?: Array<{ user_id: string; member_name: string; before_cents: number; after_cents: number }>;
+}
+
+export interface AmendResult {
+  replacement: Transaction;
+  reversal: Transaction;
+}
+
+/** Sent with every amend and reverse: the reason is shown in the ledger. */
+export interface CorrectionRequest {
+  expected_fingerprint?: string;
+  reason: string;
+  request_id: string;
 }
 
 export interface LedgerGameView {
@@ -313,6 +431,12 @@ export interface LedgerGameView {
   total_charged_cents: number;
   reversed: boolean;
   source_count: number;
+  /** The chain's current version, which is what Amend and Reverse act on. */
+  transaction_id?: string;
+  settlement_id?: string;
+  amended?: boolean;
+  reason?: string;
+  history?: CorrectionHistoryItem[];
   shares: Array<{
     id: string;
     user_id?: string;
@@ -323,6 +447,8 @@ export interface LedgerGameView {
     amount_cents: number;
     balance_after_cents: number;
     guest_names?: string[];
+    /** Only on an earlier version: an amend removed this member, so the share is $0. */
+    former?: boolean;
   }>;
 }
 
@@ -363,6 +489,7 @@ export interface SettlementBand {
 }
 
 export interface ChargeLine {
+  hours_played?: number[];
   user_id: string;
   name?: string;
   guest_name?: string;
@@ -382,10 +509,14 @@ export interface SettlementRates {
 }
 
 export interface SettlementInput extends Partial<SettlementRates> {
+  per_hour?: boolean;
+  expected_preview?: string;
   lines?: Array<Omit<ChargeLine, 'amount_cents' | 'name'>>;
 }
 
 export interface SettlementPreview {
+  hour_bands?: SettlementBand[];
+  fingerprint?: string;
   bands: { base: SettlementBand; extra: SettlementBand | null };
   totals: {
     court_cents: number;
@@ -420,6 +551,11 @@ export interface SettlementView extends SettlementPreview {
   rates: SettlementRates;
   settled_at: string;
   reversed_at: string | null;
+  /** Spec 018: the live settlement's transaction, and its chain. */
+  transaction_id?: string;
+  amended?: boolean;
+  reason?: string;
+  history?: CorrectionHistoryItem[];
 }
 
 export interface PastSession {

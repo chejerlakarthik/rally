@@ -45,7 +45,7 @@ func TestExpenseHourlyShuttleValueRounding(t *testing.T) {
 			count := 1
 			p, _, err := f.settlement.cost(f.session.ID, rates{actualShuttles: &count, baseHours: 2, extraHours: 1}, []LineInput{
 				{UserID: stayer.ID, InBase: true, InExtra: true}, {UserID: leaver.ID, InBase: true},
-			}, money.Stock{Units: 1, ValueCents: tc.value})
+			}, money.Stock{Units: 1, ValueCents: tc.value}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,6 +314,9 @@ func TestExpenseDefaultsAndUnsettledList(t *testing.T) {
 	items, err := s.ListUnsettledSessions()
 	if err != nil || len(items) != 2 || items[1].SessionID != f.session.ID || items[1].PlayerCount != 2 {
 		t.Fatalf("unsettled=%+v err=%v", items, err)
+	}
+	if items[1].Status != f.session.Status {
+		t.Fatalf("outstanding expense lost stored status: got %q, want %q", items[1].Status, f.session.Status)
 	}
 	in = p.Input
 	in.ExpectedPreview = p.Fingerprint

@@ -6,6 +6,7 @@ import { api } from '../services/api';
 import type { ExpenseInput, ExpensePreview, PlayerBalance, Session } from '../types';
 import ExpenseReview from '../components/assistant/ExpenseReview';
 import { assistantError } from '../components/assistant/errors';
+import CancelUnplayedSession, { CancelledSessionNotice } from '../components/settlement/CancelUnplayedSession';
 
 export default function AdminExpense() {
   const { id } = useParams<{ id: string }>();
@@ -21,6 +22,8 @@ export default function AdminExpense() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<ExpensePreview | null>(null);
+  const [reviewingCancellation, setReviewingCancellation] = useState(false);
+  const [savingExpense, setSavingExpense] = useState(false);
   const generation = useRef(0);
   const invalidate = () => { generation.current++; setPreview(null); setError(''); };
 
@@ -28,8 +31,11 @@ export default function AdminExpense() {
     let active = true;
     const cancelPreview = () => { generation.current++; };
     if (!id) return;
-    setLoading(true); setPreview(null);
-    Promise.all([api.getSession(id), api.listBalances()]).then(([data, balances]) => {
+    setLoading(true); setPreview(null); setSession(null); setReviewingCancellation(false); setError('');
+    Promise.all([api.getSession(id), api.listBalances().catch((err) => {
+      if (active) setError(assistantError(err, 'Could not load members. You can still mark this session as cancelled if it was not played.'));
+      return [];
+    })]).then(([data, balances]) => {
       if (!active) return;
       setSession(data.session); setMembers(balances);
       const participants = draft?.participant_ids ?? data.session.rsvps?.filter((rsvp) => rsvp.status === 'in').map((rsvp) => rsvp.user_id) ?? [];
@@ -55,17 +61,23 @@ export default function AdminExpense() {
   };
   if (loading) return <div role="status" className="card p-8 flex justify-center"><Loader2 className="h-6 w-6 animate-spin" /><span className="sr-only">Loading expense form</span></div>;
 
+  if (session?.status === 'cancelled') return <CancelledSessionNotice sessionId={session.id} />;
+
+  const cancellation = session && <CancelUnplayedSession key={session.id} sessionId={session.id} title={session.title} disabled={busy || savingExpense} onReviewChange={(open) => { invalidate(); setReviewingCancellation(open); }} onCancelled={() => { invalidate(); setSession(current => current?.id === session.id ? { ...current, status: 'cancelled' } : current); }} />;
+
   if (session?.guest_rsvps?.some(guest => guest.status === 'in')) return <div className="mx-auto max-w-2xl space-y-5">
     <h1 className="page-title">Record session expense</h1>
-    <p>This session includes guests. Use the advanced settlement form to include each guest and their paying member.</p>
-    <Link className="btn-primary" to={`/admin/sessions/${id}/settle`}>Open the advanced settlement form</Link>
+    {cancellation}
+    {!reviewingCancellation && <><p>This session includes guests. Use the advanced settlement form to include each guest and their paying member.</p>
+    <Link className="btn-primary" to={`/admin/sessions/${id}/settle`}>Open the advanced settlement form</Link></>}
   </div>;
 
   return <div className="mx-auto max-w-2xl space-y-5">
     <div className="page-heading"><p className="page-kicker">After the game</p><h1 className="page-title">Record session expense</h1>
       {session && <p className="mt-2 text-sm text-slate-600">{session.title} · {formatInTimeZone(session.starts_at || session.session_date, 'Australia/Sydney', 'd MMM yyyy')}</p>}
     </div>
-    <Link className="btn-secondary gap-2" to={`/assistant?session=${id}`}><Mic className="h-4 w-4" /> Use voice or text</Link>
+    {cancellation}
+    {!reviewingCancellation && <><Link className="btn-secondary gap-2" to={`/assistant?session=${id}`}><Mic className="h-4 w-4" /> Use voice or text</Link>
     <form className="card p-5 space-y-5" onSubmit={(event) => { event.preventDefault(); void makePreview(); }}>
       <div className="grid gap-4 sm:grid-cols-2">
         <div><label className="label" htmlFor="expense-hours">Hours played</label><select id="expense-hours" className="input" value={hours} onChange={(event) => { invalidate(); setHours(Number(event.target.value)); }}><option value={2}>2 hours</option><option value={3}>3 hours</option></select></div>
@@ -90,7 +102,7 @@ export default function AdminExpense() {
       {error && <div role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}<p className="mt-2"><Link to="/money?tab=assets" className="underline">Check club assets</Link></p></div>}
       <button type="submit" className="btn-primary w-full gap-2" disabled={busy || !session || !selected.length}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{busy ? 'Preparing preview…' : 'Preview expense'}</button>
     </form>
-    {preview && <ExpenseReview preview={preview} onRefresh={setPreview} onEdit={() => { invalidate(); document.getElementById('expense-hours')?.focus(); }} />}
-    <p className="text-xs text-slate-500">Need guest charges or waived fees? <Link className="underline" to={`/admin/sessions/${id}/settle`}>Open the advanced settlement form</Link>.</p>
+    {preview && <ExpenseReview preview={preview} onRefresh={setPreview} onSavingChange={setSavingExpense} onEdit={() => { invalidate(); document.getElementById('expense-hours')?.focus(); }} />}
+    <p className="text-xs text-slate-500">Need guest charges or waived fees? <Link className="underline" to={`/admin/sessions/${id}/settle`}>Open the advanced settlement form</Link>.</p></>}
   </div>;
 }

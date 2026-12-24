@@ -16,10 +16,11 @@ import (
 
 type LedgerHandler struct {
 	ledgerService *services.LedgerService
+	corrector     *services.TransactionCorrector
 }
 
 func NewLedgerHandler(ledgerService *services.LedgerService) *LedgerHandler {
-	return &LedgerHandler{ledgerService: ledgerService}
+	return &LedgerHandler{ledgerService: ledgerService, corrector: services.NewTransactionCorrector(ledgerService)}
 }
 
 // RegisterRoutes binds access checks before handlers in both server and tests.
@@ -46,6 +47,11 @@ func (h *LedgerHandler) RegisterRoutes(protected *gin.RouterGroup) {
 	admin.GET("/balance-corrections", middleware.RequireApproved(), h.ListBalanceCorrections)
 	admin.POST("/transactions/shuttle-purchase", h.RecordShuttlePurchase)
 	admin.POST("/transactions/opening-balances", h.RecordOpeningBalances)
+	// Amend and reverse (spec 018): one set of routes for every kind, refused
+	// for kinds without a handler.
+	admin.GET("/transactions/:id/amend", middleware.RequireApproved(), h.GetAmendSeed)
+	admin.POST("/transactions/:id/amend/preview", middleware.RequireApproved(), h.PreviewAmend)
+	admin.POST("/transactions/:id/amend", middleware.RequireApproved(), h.AmendTransaction)
 	admin.POST("/transactions/:id/reverse", middleware.RequireApproved(), h.ReverseTransaction)
 	admin.GET("/position", h.GetPosition) // Compatibility with older clients.
 	admin.GET("/position/integrity", h.GetIntegrity)
@@ -183,12 +189,10 @@ func (h *LedgerHandler) getHistory(c *gin.Context, groupGames bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be mine or all"})
 		return
 	}
-	switch c.DefaultQuery("type", "all") {
-	case "all":
-	case "topup":
-		filter.TopupsOnly = true
+	switch filter.Type = c.DefaultQuery("type", "all"); filter.Type {
+	case "all", "session", "topup", "shared_expense":
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "type must be all or topup"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "type must be all, session, topup or shared_expense"})
 		return
 	}
 	var items interface{}
@@ -392,34 +396,11 @@ func (h *LedgerHandler) RecordOpeningBalances(c *gin.Context) {
 	c.JSON(http.StatusCreated, txn)
 }
 
+// reverseRequest is the body of the settlement reversal route. Older clients
+// sent the reason as description; it is still accepted there.
 type reverseRequest struct {
+	Reason      string `json:"reason"`
 	Description string `json:"description"`
-}
-
-// ReverseTransaction is the only way to undo anything. There is deliberately no
-// edit or delete endpoint.
-func (h *LedgerHandler) ReverseTransaction(c *gin.Context) {
-	admin, err := middleware.GetUserFromContext(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": "unauthorized", "message": err.Error()})
-		return
-	}
-
-	transactionID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid transaction ID"})
-		return
-	}
-
-	var req reverseRequest
-	_ = c.ShouldBindJSON(&req)
-
-	txn, err := h.ledgerService.ReverseTransaction(transactionID, req.Description, admin.ID)
-	if err != nil {
-		respondLedgerError(c, err)
-		return
-	}
-	c.JSON(http.StatusCreated, txn)
 }
 
 // --- helpers --------------------------------------------------------------

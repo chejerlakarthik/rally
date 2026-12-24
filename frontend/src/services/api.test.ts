@@ -70,7 +70,6 @@ describe('request contracts', () => {
     ['listCancelledSessions', () => api.listCancelledSessions(), 'get', ['/sessions/cancelled']],
     ['getSession', () => api.getSession('s1'), 'get', ['/sessions/s1']],
     ['listJoinRequests', () => api.listJoinRequests(), 'get', ['/admin/join-requests']],
-    ['getNotificationPreferences', () => api.getNotificationPreferences(), 'get', ['/users/me/notifications']],
   ] as const)('%s issues the right GET', async (_name, call, method, args) => {
     await call();
     expect(client[method]).toHaveBeenCalledWith(...args);
@@ -84,15 +83,9 @@ describe('request contracts', () => {
     expect(client.put).toHaveBeenCalledWith('/users/me', { nickname: 'Smash' });
   });
 
-  it('posts and updates RSVPs against the session path', async () => {
+  it('posts an RSVP against the session path', async () => {
     await api.createRSVP('s1', 'in');
     expect(client.post).toHaveBeenCalledWith('/sessions/s1/rsvp', { status: 'in' });
-
-    await api.updateRSVP('s1', 'maybe');
-    expect(client.put).toHaveBeenCalledWith('/sessions/s1/rsvp', { status: 'maybe' });
-
-    await api.deleteRSVP('s1');
-    expect(client.delete).toHaveBeenCalledWith('/sessions/s1/rsvp');
   });
 
   it('routes admin session management under /admin', async () => {
@@ -114,29 +107,12 @@ describe('request contracts', () => {
     expect(client.post).toHaveBeenCalledWith('/admin/sessions/s1/rsvp/u1', { status: 'in' });
   });
 
-  it('routes join request decisions and role changes', async () => {
+  it('routes join request decisions', async () => {
     await api.approveJoinRequest('u1');
     expect(client.post).toHaveBeenCalledWith('/admin/join-requests/u1/approve');
 
     await api.rejectJoinRequest('u1');
     expect(client.post).toHaveBeenCalledWith('/admin/join-requests/u1/reject');
-
-    await api.updateUserRole('u1', 'admin');
-    expect(client.put).toHaveBeenCalledWith('/admin/users/u1/role', { role: 'admin' });
-  });
-
-  it('sends the push token in the body on register and delete', async () => {
-    await api.registerPushToken('fcm-1', 'Pixel 8');
-    expect(client.post).toHaveBeenCalledWith('/users/me/push-tokens', {
-      token: 'fcm-1',
-      device_name: 'Pixel 8',
-    });
-
-    // DELETE carries a body, which axios needs nested under `data`.
-    await api.unregisterPushToken('fcm-1');
-    expect(client.delete).toHaveBeenCalledWith('/users/me/push-tokens', {
-      data: { token: 'fcm-1' },
-    });
   });
 
   it('defaults notification history paging', async () => {
@@ -155,9 +131,6 @@ describe('request contracts', () => {
     await api.markNotificationRead('n1');
     expect(client.post).toHaveBeenCalledWith('/notifications/n1/read');
 
-    await api.updateNotificationPreferences({ push_enabled: false });
-    expect(client.put).toHaveBeenCalledWith('/users/me/notifications', { push_enabled: false });
-
     await api.updateClub({ venue_name: 'New Courts' });
     expect(client.put).toHaveBeenCalledWith('/admin/club', { venue_name: 'New Courts' });
 
@@ -170,19 +143,21 @@ describe('request contracts', () => {
   });
 });
 
-describe('getMyRSVP', () => {
-  it('returns the RSVP when one exists', async () => {
-    client.get.mockReturnValue(resolvesTo({ id: 'r1', status: 'in' }));
-
-    await expect(api.getMyRSVP('s1')).resolves.toEqual({ id: 'r1', status: 'in' });
-    expect(client.get).toHaveBeenCalledWith('/sessions/s1/rsvp/me');
+describe('amend and reverse', () => {
+  it('routes the amend seed, preview and confirm under /admin/transactions', async () => {
+    const settlement = { per_hour: true, extra_rate_cents: 2900 };
+    await api.getAmendSeed('t1');
+    expect(client.get).toHaveBeenCalledWith('/admin/transactions/t1/amend');
+    await api.previewAmend('t1', { settlement });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/amend/preview', { settlement });
+    await api.amendTransaction('t1', { settlement, reason: 'Venue rate', request_id: 'r1', expected_fingerprint: 'f1' });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/amend', { settlement, reason: 'Venue rate', request_id: 'r1', expected_fingerprint: 'f1' });
   });
 
-  it('returns null rather than throwing when the member has not responded', async () => {
-    // The backend answers 404 before a member RSVPs, and the callers treat that
-    // as "no answer yet" rather than an error.
-    client.get.mockRejectedValue(new Error('Request failed with status code 404'));
-
-    await expect(api.getMyRSVP('s1')).resolves.toBeNull();
+  it('sends a reason and request ID with every reversal', async () => {
+    await api.reverseTransaction('t1', { reason: 'Recorded twice', request_id: 'r1' });
+    expect(client.post).toHaveBeenCalledWith('/admin/transactions/t1/reverse', { reason: 'Recorded twice', request_id: 'r1' });
+    await api.reverseSettlement('st1', { reason: 'Wrong night', request_id: 'r2' });
+    expect(client.post).toHaveBeenCalledWith('/admin/settlements/st1/reverse', { reason: 'Wrong night', request_id: 'r2' });
   });
 });

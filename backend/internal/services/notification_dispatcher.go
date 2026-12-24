@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 
 	"firebase.google.com/go/v4/messaging"
@@ -64,7 +63,7 @@ func (d *NotificationDispatcher) now() time.Time {
 // ProcessNotificationWork is a bounded worker entry point; trigger scanning is
 // owned by the scheduler and caller. It performs no provider I/O under DB locks.
 func (s *NotificationService) ProcessNotificationWork(ctx context.Context, batchSize int) (*DeliveryRunSummary, error) {
-	d := NotificationDispatcher{DB: database.DB, Provider: notificationFCMProvider{s}, Policy: s.queueDeliveryPolicy, policyOnly: s.disabled && s.disabledAllowEmail == "", Reconcile: s.reconcileRSVPDeliveryWithin}
+	d := NotificationDispatcher{DB: database.DB, Provider: notificationFCMProvider{s}, Policy: s.queueDeliveryPolicy, policyOnly: s.disabled, Reconcile: s.reconcileRSVPDeliveryWithin}
 	return d.Process(ctx, batchSize)
 }
 func (d *NotificationDispatcher) Process(ctx context.Context, batchSize int) (*DeliveryRunSummary, error) {
@@ -502,15 +501,14 @@ func (s *NotificationService) queueDeliveryPolicy(tx *gorm.DB, notification mode
 	if !user.IsApproved() {
 		return "membership_not_approved", nil
 	}
-	bypass := s.disabled && s.disabledAllowEmail != "" && strings.EqualFold(strings.TrimSpace(user.Email), s.disabledAllowEmail)
-	if s.disabled && !bypass {
+	if s.disabled {
 		return "deployment_paused", nil
 	}
 	var club models.Club
 	if err := tx.First(&club).Error; err != nil {
 		return "", err
 	}
-	if club.NotificationsPaused && !bypass {
+	if club.NotificationsPaused {
 		return "club_paused", nil
 	}
 	if notification.NotificationType == models.NotificationRSVPReminder {

@@ -57,6 +57,7 @@ describe('Dashboard page', () => {
   it('greets the member by first name', async () => {
     renderPage();
     expect(await screen.findByText(/Welcome back, Jane/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View all upcoming sessions' })).toHaveAttribute('href', '/sessions');
   });
 
   it('shows the next game and only one future session', async () => {
@@ -131,6 +132,27 @@ it('shows members the expense status without a write action', async () => {
   expect(await screen.findAllByText('Expense pending')).toHaveLength(2);
   expect(screen.queryByRole('link',{name:'Record expense'})).not.toBeInTheDocument();
   expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
+});
+
+it.each([true, false])('excludes cancelled sessions from expense prompts (admin=%s)', async (isAdmin) => {
+  vi.mocked(useAuth).mockReturnValue({ user: { name: 'Jane' }, isAdmin } as ReturnType<typeof useAuth>);
+  vi.mocked(api.listUnsettledSessions).mockResolvedValue({
+    items: [...outstanding, { ...outstanding[0], session_id: 'cancelled', title: 'Cancelled game', status: 'cancelled' }],
+    total: 3,
+  });
+  renderPage();
+  const region = await screen.findByRole('region', { name: /Expenses to record/ });
+  expect(within(region).queryByText('Cancelled game')).not.toBeInTheDocument();
+  expect(within(region).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(region).getByRole('heading')).toHaveTextContent('Expenses to record 2');
+});
+
+it('hides the expense prompt when every returned session is cancelled', async () => {
+  vi.mocked(api.listUnsettledSessions).mockResolvedValue({
+    items: [{ ...outstanding[0], status: 'cancelled' }], total: 1,
+  });
+  await act(async () => { renderPage(); });
+  expect(screen.queryByRole('region', { name: /Expenses to record/ })).not.toBeInTheDocument();
 });
 
 

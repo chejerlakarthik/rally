@@ -26,11 +26,10 @@ type pushClient interface {
 }
 
 type NotificationService struct {
-	disabled           bool
-	disabledAllowEmail string
-	fcmClient          pushClient
-	frontendURL        string
-	fcmEnabled         bool
+	disabled    bool
+	fcmClient   pushClient
+	frontendURL string
+	fcmEnabled  bool
 }
 
 const BalanceNudgeCooldown = 24 * time.Hour
@@ -77,7 +76,6 @@ type PushTestResult struct {
 
 type NotificationConfig struct {
 	Disabled            bool
-	DisabledAllowEmail  string
 	FirebaseCredentials string
 	FirebaseProjectID   string
 	SendGridAPIKey      string
@@ -90,9 +88,8 @@ type NotificationConfig struct {
 // Cloud Run uses Application Default Credentials; local callers may supply JSON.
 func NewNotificationService(cfg NotificationConfig) *NotificationService {
 	service := &NotificationService{
-		disabled:           cfg.Disabled,
-		disabledAllowEmail: strings.TrimSpace(cfg.DisabledAllowEmail),
-		frontendURL:        cfg.FrontendURL,
+		disabled:    cfg.Disabled,
+		frontendURL: cfg.FrontendURL,
 	}
 
 	// An explicit project enables ADC without requiring a private key in Cloud Run.
@@ -270,24 +267,6 @@ func (s *NotificationService) SendBalanceNudge(ctx context.Context, userID, sent
 	return &BalanceNudgeResult{RequestID: requestID, NotificationID: notification.ID, BalanceCents: balance, PushSent: notification.PushSent, DeliveryState: delivery.State, SuppressionReason: delivery.LastErrorCode, NextAllowedAt: notification.CreatedAt.Add(BalanceNudgeCooldown)}, nil
 }
 
-// deliverNotification sends an already committed history record. Cancellation
-// uses this to keep the session, announcement and audience atomic without
-// holding database locks during provider requests.
-func (s *NotificationService) deliverNotification(ctx context.Context, notification *models.Notification) error {
-	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		due := notification.CreatedAt
-		if due.IsZero() {
-			due = time.Now().UTC()
-		}
-		key, expiry, err := notificationDeliveryIdentity(tx, notification, due)
-		if err != nil {
-			return err
-		}
-		_, err = s.EnqueueNotificationWithin(tx, notification, key, due, expiry)
-		return err
-	})
-}
-
 // Legacy trigger keys preserve current reminder timing without duplicate events
 // from overlapping API revisions. Release 4 replaces these origins atomically.
 func notificationDeliveryIdentity(tx *gorm.DB, n *models.Notification, due time.Time) (string, time.Time, error) {
@@ -319,17 +298,6 @@ func notificationDeliveryIdentity(tx *gorm.DB, n *models.Notification, due time.
 		expiry = due.Add(time.Nanosecond)
 	}
 	return fmt.Sprintf("legacy:%s:%s:%s:%s", n.NotificationType, id, n.UserID, data["stage"]), expiry, nil
-}
-
-// sendPushNotification sends a push notification to all user devices
-func (s *NotificationService) sendPushNotification(
-	ctx context.Context,
-	userID uuid.UUID,
-	title, body string,
-	data map[string]string,
-) error {
-	_, err := s.sendPushNotificationWithResult(ctx, userID, title, body, data)
-	return err
 }
 
 func (s *NotificationService) sendPushNotificationWithResult(
@@ -415,43 +383,6 @@ func (s *NotificationService) notificationURL(data map[string]string) string {
 	parsed.RawQuery = destination.RawQuery
 	parsed.Fragment = ""
 	return parsed.String()
-}
-
-// deliveryPolicy leaves the deployment stop in place for everyone except an
-// exact, case-insensitive email allowlist entry. That preview-only exception
-// also bypasses a club pause inherited from production data. Production leaves
-// the allowlist empty.
-func (s *NotificationService) deliveryPolicy(userID uuid.UUID) (allowed, bypassClubPause bool, err error) {
-	if !s.disabled {
-		return true, false, nil
-	}
-	if s.disabledAllowEmail == "" {
-		return false, false, nil
-	}
-	var user models.User
-	if err := database.DB.Select("email").First(&user, "id = ?", userID).Error; err != nil {
-		return false, false, err
-	}
-	allowed = strings.EqualFold(strings.TrimSpace(user.Email), s.disabledAllowEmail)
-	return allowed, allowed, nil
-}
-
-// SendBulkNotification sends notifications to multiple users
-func (s *NotificationService) SendBulkNotification(
-	ctx context.Context,
-	userIDs []uuid.UUID,
-	notifType models.NotificationType,
-	title, body string,
-	data map[string]string,
-) {
-	for _, userID := range userIDs {
-		// Send in goroutine for parallelism
-		go func(uid uuid.UUID) {
-			if err := s.SendNotification(ctx, uid, notifType, title, body, data); err != nil {
-				log.Printf("Failed to send notification to user %s: %v", uid, err)
-			}
-		}(userID)
-	}
 }
 
 // GetUserPreferences retrieves notification preferences for a user

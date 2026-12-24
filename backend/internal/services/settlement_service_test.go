@@ -829,3 +829,226 @@ func TestSettleWorksWithoutANotifier(t *testing.T) {
 	}
 	assertBalanced(t)
 }
+
+func TestCountedSettlementWithGuestCompAndPartialExtension(t *testing.T) {
+	f := newSettlementFixture(t, 10, 1200)
+	host := f.member(t, "host")
+	comp := f.member(t, "comp")
+	count := 5
+	input := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID, ActualShuttles: &count, ExtraHours: ptrFloat(2),
+		Lines: []LineInput{
+			{UserID: host.ID, InBase: true},
+			{UserID: host.ID, GuestName: "Guest", InBase: true, InExtra: true},
+			{UserID: comp.ID, InBase: true, InExtra: true, Comped: true},
+		}}
+	preview, err := f.settlement.Preview(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedPreview = preview.Fingerprint
+	record, posted, err := f.settlement.Settle(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.ActualShuttles == nil || *record.ActualShuttles != count || preview.Fingerprint != posted.Fingerprint {
+		t.Fatalf("posted count or preview changed: %+v", record)
+	}
+	// Base: 6300 / 3. Extension: 4900 / 2. The club covers one full share.
+	if posted.Lines[0].AmountCents != 2100 || posted.Lines[1].AmountCents != 4550 || posted.Lines[2].AmountCents != 0 || posted.Totals.SurplusCents != -4550 {
+		t.Fatalf("unexpected charges: %+v", posted)
+	}
+	stock, err := f.ledger.StockPosition(nil)
+	if err != nil || stock.Units != 5 || stock.ValueCents != 600 {
+		t.Fatalf("stock: %+v, %v", stock, err)
+	}
+	assertBalanced(t)
+}
+
+func TestHourlyLateArrivalWorkedExample(t *testing.T) {
+	f := newSettlementFixture(t, 0, 0)
+	in := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID, ExtraHours: ptrFloat(1), ShuttlesPerHour: ptrFloat(0)}
+	for i := 0; i < 6; i++ {
+		hours := []int{1, 2, 3}
+		if i == 5 {
+			hours = []int{2, 3}
+		}
+		in.Lines = append(in.Lines, LineInput{UserID: f.member(t, "player").ID, HoursPlayed: hours})
+	}
+	preview, err := f.settlement.Preview(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late := preview.Lines[5].AmountCents; late != 883 && late != 884 {
+		t.Fatalf("late arrival owes %d", late)
+	}
+	if preview.Totals.ChargedCents != 8300 {
+		t.Fatal(preview.Totals)
+	}
+	in.ExpectedPreview = preview.Fingerprint
+	record, posted, err := f.settlement.Settle(in)
+	if err != nil || posted.Fingerprint != preview.Fingerprint {
+		t.Fatalf("settle: %v", err)
+	}
+	history, err := f.settlement.SettlementForSession(f.session.ID)
+	if err != nil || len(history.HourBands) != 3 || history.HourBands[0].Heads != 5 || history.HourBands[1].Heads != 6 || history.HourBands[2].Heads != 6 {
+		t.Fatalf("history: %+v %v", history, err)
+	}
+	if _, err = f.settlement.ReverseSettlement(record.ID, "correction", f.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertBalanced(t)
+}
+
+func TestHourlyCountWithEarlyLeaverMiddleGuestAndComp(t *testing.T) {
+	f := newSettlementFixture(t, 4, 400)
+	host := f.member(t, "host")
+	comp := f.member(t, "comp")
+	count := 4
+	in := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID, ExtraHours: ptrFloat(2), ActualShuttles: &count, Lines: []LineInput{
+		{UserID: host.ID, HoursPlayed: []int{1, 2}},
+		{UserID: host.ID, GuestName: "Guest", HoursPlayed: []int{2}},
+		{UserID: comp.ID, HoursPlayed: []int{1, 2, 3, 4}, Comped: true},
+	}}
+	record, p, err := f.settlement.Settle(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hour one costs 3100 split two ways. Hour two costs 3100 split three ways.
+	// The comped player covers neither of their shares, including both extra hours.
+	if got := p.Lines[0].AmountCents; got < 2583 || got > 2584 {
+		t.Fatal(p.Lines)
+	}
+	if got := p.Lines[1].AmountCents; got < 1033 || got > 1034 {
+		t.Fatal(p.Lines)
+	}
+	if p.Lines[2].AmountCents != 0 || p.Totals.ChargedCents-p.Totals.SurplusCents != 11000 {
+		t.Fatal(p.Totals)
+	}
+	for _, hour := range p.HourBands {
+		if hour.ShuttleCents != 100 || hour.ShuttleUnits != 1 {
+			t.Fatal(hour)
+		}
+	}
+	hostBalance, err := f.ledger.BalanceOfUser(host.ID)
+	if err != nil || hostBalance != -p.Totals.ChargedCents {
+		t.Fatalf("host balance after settlement = %d, %v", hostBalance, err)
+	}
+	history, err := f.settlement.SettlementForSession(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range history.Lines {
+		if line.GuestName == "Guest" && (len(line.HoursPlayed) != 1 || line.HoursPlayed[0] != 2) {
+			t.Fatal(line)
+		}
+	}
+	if _, err = f.settlement.ReverseSettlement(record.ID, "correction", f.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	hostBalance, err = f.ledger.BalanceOfUser(host.ID)
+	if err != nil || hostBalance != 0 {
+		t.Fatalf("host balance after reversal = %d, %v", hostBalance, err)
+	}
+	stock, err := f.ledger.StockPosition(nil)
+	if err != nil || stock.Units != 4 || stock.ValueCents != 400 {
+		t.Fatalf("stock after reversal: %+v %v", stock, err)
+	}
+	assertBalanced(t)
+}
+
+// The advanced form must settle the same lines with or without a shuttle
+// count. The expense form's approved-member check must not leak into it, or a
+// preview the admin approved could fail to post.
+func TestCountedSettlementSettlesWhatItPreviewed(t *testing.T) {
+	f := newSettlementFixture(t, 10, 1200)
+	stayed := f.member(t, "stayed")
+	removed := f.member(t, "removed")
+	if err := database.DB.Model(&models.User{}).Where("id = ?", removed.ID).
+		Update("membership_status", models.MembershipRemoved).Error; err != nil {
+		t.Fatal(err)
+	}
+	count := 4
+	input := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID, ActualShuttles: &count,
+		Lines: []LineInput{{UserID: stayed.ID, InBase: true}, {UserID: removed.ID, InBase: true}}}
+	preview, err := f.settlement.Preview(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedPreview = preview.Fingerprint
+	if _, _, err := f.settlement.Settle(input); err != nil {
+		t.Fatalf("previewed counted settlement failed to post: %v", err)
+	}
+	assertBalanced(t)
+}
+
+func TestSettleRefusesTheSameMemberTwice(t *testing.T) {
+	f := newSettlementFixture(t, 10, 1200)
+	member := f.member(t, "member")
+	for _, count := range []*int{nil, ptrInt(4)} {
+		_, err := f.settlement.Preview(SettleInput{SessionID: f.session.ID, ActualShuttles: count,
+			Lines: []LineInput{{UserID: member.ID, InBase: true}, {UserID: member.ID, InBase: true}}})
+		var ledgerErr *LedgerError
+		if !errors.As(err, &ledgerErr) || ledgerErr.Code != CodeNotSettleable {
+			t.Fatalf("count %v: expected a duplicate member to be refused, got %v", count, err)
+		}
+	}
+	// Two guests of the same host are separate heads.
+	if _, err := f.settlement.Preview(SettleInput{SessionID: f.session.ID, Lines: []LineInput{
+		{UserID: member.ID, InBase: true},
+		{UserID: member.ID, GuestName: "Sam", InBase: true},
+		{UserID: member.ID, GuestName: "Tom", InBase: true},
+	}}); err != nil {
+		t.Fatalf("guests of one host were refused: %v", err)
+	}
+}
+
+func ptrInt(v int) *int { return &v }
+
+// Per-hour splits must keep the "at most one cent apart" rule for players who
+// played the same hours, as the single band split did.
+func TestHourlySplitKeepsEqualAttendanceWithinOneCent(t *testing.T) {
+	f := newSettlementFixture(t, 0, 0)
+	for _, extra := range []float64{0, 1, 2} {
+		in := SettleInput{SessionID: f.session.ID, ExtraHours: ptrFloat(extra), ShuttlesPerHour: ptrFloat(0), PerHour: true}
+		hours := []int{1, 2}
+		for h := 3; h <= 2+int(extra); h++ {
+			hours = append(hours, h)
+		}
+		for i := 0; i < 7; i++ {
+			in.Lines = append(in.Lines, LineInput{UserID: f.member(t, "player").ID, HoursPlayed: hours})
+		}
+		preview, err := f.settlement.Preview(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lo, hi := preview.Lines[0].AmountCents, preview.Lines[0].AmountCents
+		for _, line := range preview.Lines {
+			lo, hi = min(lo, line.AmountCents), max(hi, line.AmountCents)
+		}
+		if hi-lo > 1 {
+			t.Fatalf("%v extra hours: charges spread %d cents: %+v", extra, hi-lo, preview.Lines)
+		}
+	}
+}
+
+// Estimated shuttles are shared by time played, like counted ones, not by
+// which hour the rounding happened to put a whole shuttle in.
+func TestHourlyEstimatedShuttlesFollowTime(t *testing.T) {
+	f := newSettlementFixture(t, 10, 1000)
+	stayed := f.member(t, "stayed")
+	left := f.member(t, "left")
+	preview, err := f.settlement.Preview(SettleInput{SessionID: f.session.ID, ShuttlesPerHour: ptrFloat(0.5), Lines: []LineInput{
+		{UserID: stayed.ID, HoursPlayed: []int{1, 2}},
+		{UserID: left.ID, HoursPlayed: []int{1}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One estimated shuttle worth 100 cents over two hours: 50 cents an hour.
+	if got := preview.Lines[1].AmountCents; got != 1525 {
+		t.Fatalf("early leaver pays %d, want 1525 (half of hour one's court and shuttle)", got)
+	}
+	if preview.Totals.ShuttleUnits != 1 || preview.Totals.ShuttleCents != 100 {
+		t.Fatalf("totals: %+v", preview.Totals)
+	}
+}

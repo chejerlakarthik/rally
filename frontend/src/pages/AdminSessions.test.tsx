@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -60,11 +60,17 @@ function deadlineToggle() {
 }
 
 beforeEach(() => {
+  // Keep the session deadlines in these fixtures relative to a stable date.
+  vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
   vi.clearAllMocks();
   vi.mocked(api.listSessions).mockResolvedValue([]);
   vi.mocked(api.listCancelledSessions).mockResolvedValue([]);
   vi.mocked(api.getClub).mockResolvedValue({ time_format: '24h' } as never);
   vi.mocked(api.createSession).mockResolvedValue(makeSession());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('AdminSessions page', () => {

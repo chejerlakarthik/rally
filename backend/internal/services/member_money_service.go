@@ -172,7 +172,7 @@ func canonicalMoneyRequest(in moneyOperationRequest) (moneyOperationRequest, str
 		if in.TargetTransactionID != nil {
 			return in, "", "", moneyInputError("A new expense cannot replace an existing transaction.")
 		}
-	case models.MoneyOperationCorrectTopup, models.MoneyOperationReverseTransaction, models.MoneyOperationCorrectSharedExpense, models.MoneyOperationCorrectSettlement:
+	case models.MoneyOperationCorrectTopup, models.MoneyOperationReverseTransaction, models.MoneyOperationCorrectSharedExpense, models.MoneyOperationCorrectSettlement, models.MoneyOperationAmendTransaction:
 		if in.TargetTransactionID == nil || *in.TargetTransactionID == uuid.Nil {
 			return in, "", "", moneyInputError("Select an original transaction.")
 		}

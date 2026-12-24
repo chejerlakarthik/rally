@@ -23,6 +23,32 @@ func (h *ExpenseHandler) RegisterRoutes(protected *gin.RouterGroup) {
 	admin := approved.Group("/admin", middleware.RequireAdmin())
 	admin.POST("/sessions/:id/expense/preview", h.Preview)
 	admin.POST("/sessions/:id/expense", h.Confirm)
+	admin.POST("/sessions/:id/expense/cancel", h.CancelUnplayed)
+}
+func (h *ExpenseHandler) CancelUnplayed(c *gin.Context) {
+	actor, err := middleware.GetUserFromContext(c)
+	if err != nil {
+		c.JSON(401, gin.H{"code": "unauthorized", "message": "Sign in to continue."})
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(400, gin.H{"code": "bad_request", "message": "Invalid session ID."})
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeBoundedJSON(c, &in, 8<<10); err != nil {
+		c.JSON(400, gin.H{"code": "bad_request", "message": "Check the cancellation reason and try again."})
+		return
+	}
+	session, err := h.service.CancelUnplayedSession(id, in.Reason, actor)
+	if err != nil {
+		respondExpenseError(c, err)
+		return
+	}
+	c.JSON(200, session)
 }
 func (h *ExpenseHandler) ListUnsettled(c *gin.Context) {
 	items, err := h.service.ListUnsettledSessions()

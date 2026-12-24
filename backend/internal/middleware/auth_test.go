@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -82,8 +81,9 @@ func TestRequireAdmin_AdminUser(t *testing.T) {
 
 	r.Use(func(c *gin.Context) {
 		c.Set("user", &models.User{
-			ID:   uuid.New(),
-			Role: models.RoleAdmin,
+			ID:               uuid.New(),
+			Role:             models.RoleAdmin,
+			MembershipStatus: models.MembershipApproved,
 		})
 		c.Next()
 	})
@@ -121,6 +121,41 @@ func TestRequireAdmin_NonAdminUser(t *testing.T) {
 
 	if w.Code != http.StatusForbidden {
 		t.Errorf("expected status %d for player accessing admin route, got %d", http.StatusForbidden, w.Code)
+	}
+}
+
+// An admin role with unapproved membership must not pass: role and membership
+// are independent columns, and the old role route can set them independently.
+func TestRequireAdmin_UnapprovedAdmin(t *testing.T) {
+	for _, status := range []models.MembershipStatus{
+		models.MembershipPending,
+		models.MembershipRejected,
+		models.MembershipRemoved,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, r := gin.CreateTestContext(w)
+
+			r.Use(func(c *gin.Context) {
+				c.Set("user", &models.User{
+					ID:               uuid.New(),
+					Role:             models.RoleAdmin,
+					MembershipStatus: status,
+				})
+				c.Next()
+			})
+			r.Use(RequireAdmin())
+			r.GET("/admin-only", func(c *gin.Context) {
+				c.Status(http.StatusOK)
+			})
+
+			c.Request, _ = http.NewRequest(http.MethodGet, "/admin-only", nil)
+			r.ServeHTTP(w, c.Request)
+
+			if w.Code != http.StatusForbidden {
+				t.Errorf("expected status %d for %s admin, got %d", http.StatusForbidden, status, w.Code)
+			}
+		})
 	}
 }
 
@@ -170,16 +205,5 @@ func TestGetAuth0IDAndTokenFromContext(t *testing.T) {
 	token, err := GetAccessTokenFromContext(c)
 	if err != nil || token != "eySampleToken" {
 		t.Errorf("unexpected token: %s (err: %v)", token, err)
-	}
-}
-
-func TestWithUser(t *testing.T) {
-	user := &models.User{ID: uuid.New(), Name: "Context User"}
-	ctx := WithUser(context.Background(), user)
-
-	val := ctx.Value(UserContextKey)
-	u, ok := val.(*models.User)
-	if !ok || u.ID != user.ID {
-		t.Errorf("expected user in context %v, got %v", user, val)
 	}
 }

@@ -260,69 +260,102 @@ func TestMemberMoneyTransactionLinksAndOperationValidation(t *testing.T) {
 	}
 }
 
-// A database migrated before the keyed create routes carries the original
-// action rule, which refuses record_* operations. The migration must widen it in
-// place, twice over without complaint, and keep the half of the rule that says a
-// create has no target.
-func TestMemberMoneyMigrationAdmitsKeyedCreateActions(t *testing.T) {
-	requireDB(t)
-	actor, original := moneyFixture(t)
-	for _, sql := range []string{
-		`ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target_v2`,
-		`ALTER TABLE money_operations ADD CONSTRAINT money_operations_action_target CHECK (
-			(action = 'create_shared_expense' AND target_transaction_id IS NULL)
-			OR (action IN ('correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement') AND target_transaction_id IS NOT NULL))`,
+// The action rule has been widened twice: spec 018 added amend_transaction and
+// the keyed create routes added the four record_* actions. Whichever earlier
+// rule a database carries, the migration must replace it in place, twice over
+// without complaint, and keep the half of the rule that says a create has no
+// target and a correction has one.
+func TestMemberMoneyMigrationWidensActionRule(t *testing.T) {
+	const (
+		creates     = `'create_shared_expense'`
+		keyed       = `'create_shared_expense', 'record_topup', 'record_withdrawal', 'record_court_credit_purchase', 'record_shuttle_purchase'`
+		corrections = `'correct_topup', 'reverse_transaction', 'correct_shared_expense', 'correct_settlement'`
+	)
+	rule := func(name, creates, corrections string) string {
+		return `ALTER TABLE money_operations ADD CONSTRAINT ` + name + ` CHECK (
+			(action IN (` + creates + `) AND target_transaction_id IS NULL)
+			OR (action IN (` + corrections + `) AND target_transaction_id IS NOT NULL))`
+	}
+	for _, tc := range []struct {
+		name    string
+		before  string
+		refused string // an action the earlier rule must refuse, proving the fixture
+	}{
+		{"original rule", rule("money_operations_action_target", creates, corrections), "amend_transaction"},
+		{"rule with amend only", rule("money_operations_action_target", creates, corrections+`, 'amend_transaction'`), "record_topup"},
+		{"rule with keyed creates only, under its early name", rule("money_operations_action_target_v2", keyed, corrections), "amend_transaction"},
 	} {
-		if err := database.DB.Exec(sql).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() {
-		if err := database.Migrate(); err != nil {
-			t.Errorf("restore migration: %v", err)
-		}
-	})
-	record := func(action string, target *uuid.UUID) error {
-		return database.DB.Transaction(func(tx *gorm.DB) error {
-			id := uuid.New()
-			if err := tx.Exec(`INSERT INTO money_operations
-				(id, actor_id, action, target_transaction_id, payload_hash, canonical_payload, created_at)
-				VALUES (?, ?, ?, ?, ?, '{}'::jsonb, clock_timestamp())`,
-				id, actor.ID, action, target, strings.Repeat("a", 64)).Error; err != nil {
-				return err
+		t.Run(tc.name, func(t *testing.T) {
+			requireDB(t)
+			actor, original := moneyFixture(t)
+			t.Cleanup(func() {
+				if err := database.Migrate(); err != nil {
+					t.Errorf("restore migration: %v", err)
+				}
+			})
+			for _, sql := range []string{
+				`ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target`,
+				`ALTER TABLE money_operations DROP CONSTRAINT IF EXISTS money_operations_action_target_v2`,
+				tc.before,
+			} {
+				if err := database.DB.Exec(sql).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
-			return completeOperation(tx, id)
-		})
-	}
-	if err := record("record_topup", nil); err == nil {
-		t.Fatal("fixture is not the pre-upgrade rule: record_topup was already accepted")
-	}
+			record := func(action string, target *uuid.UUID) error {
+				return database.DB.Transaction(func(tx *gorm.DB) error {
+					id := uuid.New()
+					if err := tx.Exec(`INSERT INTO money_operations
+						(id, actor_id, action, target_transaction_id, payload_hash, canonical_payload, created_at)
+						VALUES (?, ?, ?, ?, ?, '{}'::jsonb, clock_timestamp())`,
+						id, actor.ID, action, target, strings.Repeat("a", 64)).Error; err != nil {
+						return err
+					}
+					return completeOperation(tx, id)
+				})
+			}
+			targetFor := func(action string) *uuid.UUID {
+				if action == "amend_transaction" {
+					return &original.ID
+				}
+				return nil
+			}
+			if err := record(tc.refused, targetFor(tc.refused)); err == nil {
+				t.Fatalf("fixture is not an earlier rule: %s was already accepted", tc.refused)
+			}
 
-	for i := 0; i < 2; i++ {
-		if err := database.Migrate(); err != nil {
-			t.Fatalf("migration run %d: %v", i+1, err)
-		}
-	}
-	var names []string
-	if err := database.DB.Raw(`SELECT conname FROM pg_constraint
-		WHERE conrelid = 'money_operations'::regclass AND conname LIKE 'money_operations_action_target%'`).Scan(&names).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(names) != 1 || names[0] != "money_operations_action_target_v2" {
-		t.Fatalf("action rules after upgrade = %v, want only the widened one", names)
-	}
-	for _, action := range []string{"record_topup", "record_withdrawal", "record_court_credit_purchase", "record_shuttle_purchase", "create_shared_expense"} {
-		if err := record(action, nil); err != nil {
-			t.Errorf("%s without a target refused: %v", action, err)
-		}
-		if err := record(action, &original.ID); err == nil {
-			t.Errorf("%s with a target was accepted", action)
-		}
-	}
-	if err := record("reverse_transaction", nil); err == nil {
-		t.Error("reverse_transaction without a target was accepted")
-	}
-	if err := record("record_refund", nil); err == nil {
-		t.Error("an unknown action was accepted")
+			for i := 0; i < 2; i++ {
+				if err := database.Migrate(); err != nil {
+					t.Fatalf("migration run %d: %v", i+1, err)
+				}
+			}
+			var names []string
+			if err := database.DB.Raw(`SELECT conname FROM pg_constraint
+				WHERE conrelid = 'money_operations'::regclass AND conname LIKE 'money_operations_action_target%'`).Scan(&names).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(names) != 1 || names[0] != "money_operations_action_target" {
+				t.Fatalf("action rules after upgrade = %v, want only money_operations_action_target", names)
+			}
+			for _, action := range []string{"create_shared_expense", "record_topup", "record_withdrawal", "record_court_credit_purchase", "record_shuttle_purchase"} {
+				if err := record(action, nil); err != nil {
+					t.Errorf("%s without a target refused: %v", action, err)
+				}
+				if err := record(action, &original.ID); err == nil {
+					t.Errorf("%s with a target was accepted", action)
+				}
+			}
+			for _, action := range []string{"correct_topup", "reverse_transaction", "correct_shared_expense", "correct_settlement", "amend_transaction"} {
+				if err := record(action, &original.ID); err != nil {
+					t.Errorf("%s with a target refused: %v", action, err)
+				}
+				if err := record(action, nil); err == nil {
+					t.Errorf("%s without a target was accepted", action)
+				}
+			}
+			if err := record("record_refund", nil); err == nil {
+				t.Error("an unknown action was accepted")
+			}
+		})
 	}
 }

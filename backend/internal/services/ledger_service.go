@@ -213,8 +213,12 @@ func (s *LedgerService) ClubAccountID(tx *gorm.DB, kind models.AccountKind) (uui
 // EnsurePlayerAccount creates a member's account if they do not have one yet.
 // Idempotent, so it is safe to call on every approval path.
 func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid.UUID, error) {
+	return ensurePlayerAccount(database.DB, userID, name)
+}
+
+func ensurePlayerAccount(db *gorm.DB, userID uuid.UUID, name string) (uuid.UUID, error) {
 	var account models.Account
-	err := database.DB.Where("user_id = ?", userID).First(&account).Error
+	err := db.Where("user_id = ?", userID).First(&account).Error
 	if err == nil {
 		return account.ID, nil
 	}
@@ -227,8 +231,15 @@ func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid
 		UserID: &userID,
 		Name:   name,
 	}
-	if err := database.DB.Create(&account).Error; err != nil {
-		return uuid.Nil, err
+	result := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}}, DoNothing: true}).Create(&account)
+	if result.Error != nil {
+		return uuid.Nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		account = models.Account{}
+		if err := db.Where("user_id = ?", userID).First(&account).Error; err != nil {
+			return uuid.Nil, err
+		}
 	}
 	return account.ID, nil
 }
@@ -635,7 +646,7 @@ func (s *LedgerService) ReverseTransaction(transactionID uuid.UUID, description 
 			return err
 		}
 		var err error
-		result, err = s.reverseTransactionWithin(tx, transactionID, description, createdBy)
+		result, err = s.reverseTransactionWithin(tx, transactionID, createdBy, reversalOptions{Description: description})
 		return err
 	})
 	if err != nil {
@@ -644,12 +655,32 @@ func (s *LedgerService) ReverseTransaction(transactionID uuid.UUID, description 
 	return result, nil
 }
 
+// reversalOptions carries what a reversal records beyond the exact inverse.
+type reversalOptions struct {
+	// Description is the reversal's own ledger text. Empty uses a default.
+	Description string
+	// Reason is stored as the reversal's correction_reason and, for a plain
+	// shared-expense reversal, appended to the members' notice.
+	Reason string
+	// MoneyOperationID and OperationStep link the reversal to the reviewed
+	// submission that posted it, when there is one.
+	MoneyOperationID *uuid.UUID
+	OperationStep    *int16
+	// Amend marks the reversal half of an amend: the replacement follows in the
+	// same transaction and members get one amended notice instead of a reversal.
+	Amend bool
+}
+
 // reverseTransactionWithin appends an exact inverse in the caller's transaction.
 // For a session transaction, only settlement orchestration may call this, with
 // the session and settlement already locked. Lock order is session -> settlement
 // -> original transaction -> affected accounts in ID order. Settle shares the
 // session-first order; asset purchase correction also locks its original before accounts.
-func (s *LedgerService) reverseTransactionWithin(tx *gorm.DB, transactionID uuid.UUID, description string, createdBy uuid.UUID) (*models.Transaction, error) {
+//
+// The inverse is dated at the original's occurred_at, so running balances read
+// as if the original had never been there (spec 018). Reversals posted before
+// that rule keep the date they were recorded with.
+func (s *LedgerService) reverseTransactionWithin(tx *gorm.DB, transactionID uuid.UUID, createdBy uuid.UUID, opts reversalOptions) (*models.Transaction, error) {
 	// The row lock is what makes the already-reversed check below sound. Two
 	// concurrent reversals of one transaction queue here; the second resumes only
 	// after the first commits, so its count sees that reversal and it is refused
@@ -691,6 +722,7 @@ func (s *LedgerService) reverseTransactionWithin(tx *gorm.DB, transactionID uuid
 	if len(movements) == 0 {
 		return nil, errors.New("ledger: nothing to reverse")
 	}
+	description := opts.Description
 	if description == "" {
 		description = "Reversal of " + string(original.Kind)
 	}
@@ -706,16 +738,19 @@ func (s *LedgerService) reverseTransactionWithin(tx *gorm.DB, transactionID uuid
 		Kind:                  models.TxnReversal,
 		SessionID:             original.SessionID,
 		ReversesTransactionID: &original.ID,
+		CorrectionReason:      opts.Reason,
+		MoneyOperationID:      opts.MoneyOperationID,
+		OperationStep:         opts.OperationStep,
 		Description:           description,
-		OccurredAt:            utils.NowInSydney(),
+		OccurredAt:            original.OccurredAt,
 		CreatedBy:             createdBy,
 		Movements:             movements,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if original.Kind == models.TxnSharedExpense {
-		if err := s.queueSharedExpenseReversalWithin(tx, &original, reversal); err != nil {
+	if original.Kind == models.TxnSharedExpense && !opts.Amend {
+		if err := s.queueSharedExpenseReversalWithin(tx, &original, reversal, opts.Reason); err != nil {
 			return nil, err
 		}
 	}

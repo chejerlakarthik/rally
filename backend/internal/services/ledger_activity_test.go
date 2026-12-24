@@ -42,6 +42,11 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 	if len(games) != 2 {
 		t.Fatalf("games %+v", games)
 	}
+	filtered, count, err := ls.Activity(LedgerHistoryFilter{Type: "session", Limit: 1, Offset: 1})
+	if err != nil || count != 2 || len(filtered) != 1 || filtered[0].Game == nil || len(filtered[0].Game.Shares) != 3 {
+		t.Fatalf("filtered session page: %+v/%d: %v", filtered, count, err)
+	}
+
 	combined := games["2024-04-02"]
 	if combined == nil || combined.TotalChargedCents != 1900 || combined.SourceCount != 2 || len(combined.Shares) != 3 {
 		t.Fatalf("combined %+v", combined)
@@ -88,7 +93,7 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 	if err != nil || count != 2 || len(mine[1].Game.Shares) != 3 {
 		t.Fatalf("mine %+v/%d: %v", mine, count, err)
 	}
-	topups, count, err := ls.Activity(LedgerHistoryFilter{TopupsOnly: true, Limit: 200})
+	topups, count, err := ls.Activity(LedgerHistoryFilter{Type: "topup", Limit: 200})
 	if err != nil || count != 2 {
 		t.Fatalf("topups %+v/%d: %v", topups, count, err)
 	}
@@ -97,7 +102,7 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 			t.Fatal(a)
 		}
 	}
-	empty, count, err := ls.Activity(LedgerHistoryFilter{UserID: &bob.ID, TopupsOnly: true})
+	empty, count, err := ls.Activity(LedgerHistoryFilter{UserID: &bob.ID, Type: "topup"})
 	if err != nil || count != 0 || len(empty) != 0 {
 		t.Fatalf("empty %+v/%d: %v", empty, count, err)
 	}
@@ -151,21 +156,21 @@ func TestGameActivityNativeGuestCompedAndSameDaySessions(t *testing.T) {
 	if _, err := f.settlement.ReverseSettlement(first.ID, "test correction", f.admin.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Spec 018: the reversal belongs to the settlement's chain, so it is shown
+	// inside the reversed game row rather than as a row of its own.
 	activities, total, err = f.ledger.Activity(LedgerHistoryFilter{Limit: 200})
-	if err != nil || total != 3 {
+	if err != nil || total != 2 {
 		t.Fatalf("correction %+v/%d: %v", activities, total, err)
 	}
-	reversals := 0
 	for _, a := range activities {
 		if a.Entry != nil && a.Entry.Kind == models.TxnReversal {
-			reversals++
+			t.Fatal("a chained reversal is listed as its own row")
 		}
-		if a.Game != nil && a.Game.SessionID == first.SessionID && !a.Game.Reversed {
-			t.Fatal("missing reversal label")
+		if a.Game != nil && a.Game.SessionID == first.SessionID {
+			if !a.Game.Reversed || len(a.Game.History) != 1 || a.Game.History[0].Action != "reversed" || a.Game.History[0].Reason != "test correction" {
+				t.Fatalf("missing reversal label or history: %+v", a.Game)
+			}
 		}
-	}
-	if reversals != 1 {
-		t.Fatalf("reversals %d", reversals)
 	}
 }
 

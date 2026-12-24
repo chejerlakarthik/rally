@@ -52,11 +52,24 @@ jobs:
           api_key: ${{ secrets.NEON_API_KEY }}
           branch: pr-${{ github.event.pull_request.number }}
 
+      - name: Verify the Neon branch is gone
+        id: neon-verify
+        continue-on-error: true
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          source .github/scripts/preview-cleanup.sh
+          verify_neon_branch_absent "pr-${PR_NUMBER}"
+
       - name: Authenticate to Google Cloud (backend)
+        id: backend-auth
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
           service_account: ${{ secrets.BACKEND_SA_EMAIL }}
+          create_credentials_file: true
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v3
@@ -120,35 +133,39 @@ jobs:
       - name: Verify the preview is gone
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.frontend-auth.outputs.credentials_file_path }}
+          BACKEND_CREDENTIALS: ${{ steps.backend-auth.outputs.credentials_file_path }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           source .github/scripts/hosting-channels.sh
+          source .github/scripts/preview-cleanup.sh
           failed=0
+          if [[ '${{ steps.neon-verify.outcome }}' != 'success' ]]; then
+            echo '::error::Neon branch removal could not be verified.'
+            failed=1
+          fi
           if [[ '${{ steps.worker-cleanup.outcome }}' == 'failure' ]]; then
             echo '::error::Private worker cleanup failed; public cleanup has still been attempted.'
             failed=1
           fi
 
-          if gcloud run services describe ${{ env.BACKEND_SERVICE_NAME }} \
-               --project ${{ env.GCP_PROJECT_ID }} \
-               --region ${{ env.GCP_REGION }} --format=json \
-             | jq -e --arg tag "pr-${PR_NUMBER}" \
-                 '.spec.traffic[]? | select(.tag == $tag)' > /dev/null; then
-            echo "::error::Cloud Run tag pr-${PR_NUMBER} is still attached"
+          if channels=$(list_channels); then
+            for channel in $channels; do
+              if channel_belongs_to_pr "$channel" "$PR_NUMBER"; then
+                echo "::error::Hosting preview channel ${channel} is still serving"
+                failed=1
+              fi
+            done
+          else
+            echo "::error::could not list Hosting channels to verify against"
             failed=1
           fi
 
-          channels=$(list_channels) || {
-            echo "::error::could not list Hosting channels to verify against"
-            exit 1
-          }
-          for channel in $channels; do
-            if channel_belongs_to_pr "$channel" "$PR_NUMBER"; then
-              echo "::error::Hosting preview channel ${channel} is still serving"
-              failed=1
-            fi
-          done
+          # A deploy already in progress can reattach the tag during teardown.
+          if ! CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${BACKEND_CREDENTIALS:?}" \
+            verify_cloud_run_tag_absent "pr-${PR_NUMBER}"; then
+            failed=1
+          fi
 
           if [ "$failed" -eq 0 ]; then
             echo "Preview for PR #${PR_NUMBER} is fully torn down."
@@ -188,33 +205,5 @@ jobs:
         run: |
           npm install -g firebase-tools@13
           source .github/scripts/hosting-channels.sh
-
-          channels=$(list_channels) || {
-            echo "::error::could not list Hosting channels"
-            exit 1
-          }
-
-          swept=0
-          for channel in $channels; do
-            pr=$(pr_number_for_channel "$channel") || continue
-            if [ -z "$pr" ]; then
-              echo "Skipping ${channel}: not a PR preview channel"
-              continue
-            fi
-
-            state=$(gh pr view "$pr" --json state -q .state 2>/dev/null || echo "UNKNOWN")
-            if [ "$state" = "OPEN" ]; then
-              echo "Keeping ${channel}: PR #${pr} is still open"
-              continue
-            fi
-
-            swept=$((swept + 1))
-            if [ "$DRY_RUN" = "true" ]; then
-              echo "[dry run] would delete ${channel} (PR #${pr} is ${state})"
-            else
-              echo "Deleting ${channel} (PR #${pr} is ${state})"
-              delete_channel "$channel"
-            fi
-          done
-
-          echo "${swept} channel(s) matched." >> "$GITHUB_STEP_SUMMARY"
+          source .github/scripts/preview-cleanup.sh
+          sweep_closed_hosting_channels

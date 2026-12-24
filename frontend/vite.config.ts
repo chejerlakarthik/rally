@@ -15,22 +15,8 @@ export default defineConfig({
       manifest: false, // We use our own manifest.json in public folder
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/.*\.run\.app\/api\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 100,
-                maxAgeSeconds: 60 * 60 // 1 hour
-              },
-              cacheableResponse: {
-                statuses: [0, 200]
-              }
-            }
-          }
-        ]
+        importScripts: ['purge-api-cache.js'],
+        navigateFallbackDenylist: [/^\/api(?:[/?]|$)/],
       }
     })
   ],

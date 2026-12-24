@@ -24,6 +24,11 @@ const (
 	MoneyOperationRecordWithdrawal          MoneyOperationAction = "record_withdrawal"
 	MoneyOperationRecordCourtCreditPurchase MoneyOperationAction = "record_court_credit_purchase"
 	MoneyOperationRecordShuttlePurchase     MoneyOperationAction = "record_shuttle_purchase"
+
+	// MoneyOperationAmendTransaction replaces a session settlement or shared
+	// expense with a corrected version: an exact reversal (step 0) and the
+	// replacement (step 1), posted together (spec 018).
+	MoneyOperationAmendTransaction MoneyOperationAction = "amend_transaction"
 )
 
 // IsUnreviewedCreate reports whether the action is a direct create: no target
