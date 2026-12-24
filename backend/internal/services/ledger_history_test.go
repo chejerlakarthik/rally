@@ -62,7 +62,7 @@ func TestSharedHistoryClassifiesSourceAndKeepsFullBalances(t *testing.T) {
 	if inactive != 2 {
 		t.Fatalf("inactive entries %d", inactive)
 	}
-	topups, total, err := ls.Entries(LedgerHistoryFilter{TopupsOnly: true, Limit: 200})
+	topups, total, err := ls.Entries(LedgerHistoryFilter{Type: "topup", Limit: 200})
 	if err != nil || total != 3 {
 		t.Fatalf("topups %d: %v", total, err)
 	}
@@ -71,11 +71,11 @@ func TestSharedHistoryClassifiesSourceAndKeepsFullBalances(t *testing.T) {
 			t.Fatalf("filter changed balance: %+v", e)
 		}
 	}
-	mine, total, err := ls.Entries(LedgerHistoryFilter{UserID: &alice.ID, TopupsOnly: true, Limit: 1})
+	mine, total, err := ls.Entries(LedgerHistoryFilter{UserID: &alice.ID, Type: "topup", Limit: 1})
 	if err != nil || total != 2 || len(mine) != 1 || mine[0].BalanceAfterCents != 12100 {
 		t.Fatalf("mine %+v total %d err %v", mine, total, err)
 	}
-	second, _, err := ls.Entries(LedgerHistoryFilter{UserID: &alice.ID, TopupsOnly: true, Limit: 1, Offset: 1})
+	second, _, err := ls.Entries(LedgerHistoryFilter{UserID: &alice.ID, Type: "topup", Limit: 1, Offset: 1})
 	if err != nil || len(second) != 1 || second[0].BalanceAfterCents != 10000 {
 		t.Fatalf("second %+v: %v", second, err)
 	}

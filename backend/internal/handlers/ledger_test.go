@@ -147,7 +147,9 @@ func TestReverseTransactionRefusesKindsWithoutAHandler(t *testing.T) {
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	id := topup(t, h, admin, player, 5000)
+	var withdrawal models.Transaction
+	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&withdrawal)
+	id := withdrawal.ID
 	path := fmt.Sprintf("/api/admin/transactions/%s/reverse", id)
 
 	body := h.as(admin).post(path, map[string]any{"reason": "wrong player", "request_id": uuid.NewString()}).

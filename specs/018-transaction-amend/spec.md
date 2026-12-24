@@ -1,5 +1,9 @@
 # Amend and reverse transactions
 
+The later [member money follow-up](../014-member-transaction-corrections/tasks.md#delivery-status)
+extends these routes to native top-ups. Top-up reviews bind member and bank balances before
+confirming an amendment or exact reversal. The rules below describe sessions and shared expenses.
+
 An admin can **amend** or **reverse** a session settlement or a shared expense from one place, with the
 same rules for both. Members can see the shares of a shared expense the same way they see the shares
 of a session.

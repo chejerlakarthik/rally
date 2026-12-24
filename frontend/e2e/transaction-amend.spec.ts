@@ -170,3 +170,68 @@ test.describe('Admin amend and reverse', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });
+
+test.describe('Reviewed top-up', () => {
+  test.use({ identity: 'admin' });
+
+  test('keeps edits and requires renewed review after a stale confirmation', async ({ page }) => {
+    const original = { user_id: 'member-1', amount_cents: 5000, occurred_on: '2026-10-02', description: 'Original deposit' };
+    const transfer = {
+      id: 'entry-topup', transaction_id: 'topup-1', occurred_at: '2026-10-02T00:00:00Z',
+      kind: 'player_topup', description: original.description, category: 'topup', user_id: 'member-1',
+      member_name: 'Alex', amount_cents: 5000, balance_after_cents: 5000, inactive: false, reversed: false,
+    };
+    await page.route('**/api/accounts/activity?*', (route) => json(route, {
+      items: [{ id: 'topup-1', occurred_at: transfer.occurred_at, entry: transfer }], total: 1,
+    }));
+    await page.route('**/api/admin/users', (route) => json(route, [
+      { id: 'member-1', name: 'Alex', membership_status: 'approved' },
+      { id: 'member-2', name: 'Blair', membership_status: 'approved' },
+    ]));
+    let reviews = 0;
+    let submissions = 0;
+    await page.route('**/api/admin/transactions/topup-1/amend/preview', async (route) => {
+      reviews++;
+      expect(route.request().postDataJSON()).toEqual({ topup: {
+        user_id: 'member-2', amount_cents: 4000, occurred_on: '2026-10-01', description: 'Corrected deposit',
+      } });
+      const assets = { bank_cents: 5000, court_credit_cents: 0, shuttle_units: 0, shuttle_value_cents: 0 };
+      await json(route, {
+        kind: 'player_topup', transaction_id: 'topup-1', title: 'Original deposit', fingerprint: `topup-review-${reviews}`,
+        old_total_cents: 5000, new_total_cents: 4000, changes: [],
+        assets: { before: assets, after: { ...assets, bank_cents: 4000 } },
+        topup_balances: [{ user_id: 'member-2', member_name: 'Blair', before_cents: 0, after_cents: 4000 }],
+      });
+    });
+    await page.route('**/api/admin/transactions/topup-1/amend', async (route) => {
+      if (route.request().method() === 'GET') {
+        await json(route, { kind: 'player_topup', transaction_id: 'topup-1', actionable: true, topup: { input: original, member_name: 'Alex' } });
+        return;
+      }
+      submissions++;
+      expect(route.request().postDataJSON()).toMatchObject({ reason: 'Wrong member', expected_fingerprint: `topup-review-${submissions}` });
+      if (submissions === 1) {
+        await route.fulfill({ status: 409, json: { code: 'stale_preview', message: 'Refresh the review' } });
+        return;
+      }
+      await route.fulfill({ status: 201, json: {} });
+    });
+
+    await page.goto('/money?tab=ledger');
+    await page.getByRole('link', { name: 'Amend Original deposit' }).click();
+    await page.getByLabel('Member', { exact: true }).selectOption('member-2');
+    await page.getByLabel('Amount', { exact: true }).fill('40.00');
+    await page.getByLabel('Date (Sydney)').fill('2026-10-01');
+    await page.getByLabel('Note').fill('Corrected deposit');
+    await page.getByRole('button', { name: 'Review changes' }).click();
+    await page.getByLabel('Reason (required)').fill('Wrong member');
+    await page.getByRole('button', { name: 'Confirm amendment' }).click();
+    await expect(page.getByRole('alert')).toHaveText(/balances changed/);
+    await expect(page.getByLabel('Note')).toHaveValue('Corrected deposit');
+    await page.getByRole('button', { name: 'Review changes' }).click();
+    await expect(page.getByLabel('Reason (required)')).toHaveValue('Wrong member');
+    await page.getByRole('button', { name: 'Confirm amendment' }).click();
+    await expect(page).toHaveURL(/\/money\?tab=ledger$/);
+    expect(submissions).toBe(2);
+  });
+});

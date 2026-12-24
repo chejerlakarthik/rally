@@ -42,6 +42,11 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 	if len(games) != 2 {
 		t.Fatalf("games %+v", games)
 	}
+	filtered, count, err := ls.Activity(LedgerHistoryFilter{Type: "session", Limit: 1, Offset: 1})
+	if err != nil || count != 2 || len(filtered) != 1 || filtered[0].Game == nil || len(filtered[0].Game.Shares) != 3 {
+		t.Fatalf("filtered session page: %+v/%d: %v", filtered, count, err)
+	}
+
 	combined := games["2024-04-02"]
 	if combined == nil || combined.TotalChargedCents != 1900 || combined.SourceCount != 2 || len(combined.Shares) != 3 {
 		t.Fatalf("combined %+v", combined)
@@ -88,7 +93,7 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 	if err != nil || count != 2 || len(mine[1].Game.Shares) != 3 {
 		t.Fatalf("mine %+v/%d: %v", mine, count, err)
 	}
-	topups, count, err := ls.Activity(LedgerHistoryFilter{TopupsOnly: true, Limit: 200})
+	topups, count, err := ls.Activity(LedgerHistoryFilter{Type: "topup", Limit: 200})
 	if err != nil || count != 2 {
 		t.Fatalf("topups %+v/%d: %v", topups, count, err)
 	}
@@ -97,7 +102,7 @@ func TestGameActivityGroupsSourceBeforePagingAndKeepsGrossShares(t *testing.T) {
 			t.Fatal(a)
 		}
 	}
-	empty, count, err := ls.Activity(LedgerHistoryFilter{UserID: &bob.ID, TopupsOnly: true})
+	empty, count, err := ls.Activity(LedgerHistoryFilter{UserID: &bob.ID, Type: "topup"})
 	if err != nil || count != 0 || len(empty) != 0 {
 		t.Fatalf("empty %+v/%d: %v", empty, count, err)
 	}

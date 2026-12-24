@@ -13,13 +13,26 @@ import (
 // LedgerHistoryItem is one amend or reversal in a chain, as the ledger row and
 // the settlement page show it. Changes lists only members whose amount moved.
 type LedgerHistoryItem struct {
-	Action        string        `json:"action"` // "amended" or "reversed"
-	RecordedAt    time.Time     `json:"recorded_at"`
-	ActorName     string        `json:"actor_name"`
-	Reason        string        `json:"reason"`
-	OldTotalCents int64         `json:"old_total_cents"`
-	NewTotalCents *int64        `json:"new_total_cents,omitempty"`
-	Changes       []AmendChange `json:"changes"`
+	Action          string               `json:"action"` // "amended" or "reversed"
+	RecordedAt      time.Time            `json:"recorded_at"`
+	ActorName       string               `json:"actor_name"`
+	Reason          string               `json:"reason"`
+	OldTotalCents   int64                `json:"old_total_cents"`
+	NewTotalCents   *int64               `json:"new_total_cents,omitempty"`
+	Changes         []AmendChange        `json:"changes"`
+	TopupBefore     *TopupHistoryVersion `json:"topup_before,omitempty"`
+	TopupAfter      *TopupHistoryVersion `json:"topup_after,omitempty"`
+	TopupReversalID *uuid.UUID           `json:"topup_reversal_id,omitempty"`
+}
+
+type TopupHistoryVersion struct {
+	TransactionID uuid.UUID `json:"transaction_id"`
+	OccurredAt    time.Time `json:"occurred_at"`
+	Description   string    `json:"description"`
+}
+
+func topupHistoryVersion(txn *models.Transaction) *TopupHistoryVersion {
+	return &TopupHistoryVersion{txn.ID, txn.OccurredAt, txn.Description}
 }
 
 // transactionChain is an original transaction, each replacement that amended
@@ -142,7 +155,7 @@ func buildTransactionChains(versions, reversals []models.Transaction) []*transac
 	return chains
 }
 
-var chainKinds = []models.TransactionKind{models.TxnSessionSettlement, models.TxnSharedExpense}
+var chainKinds = []models.TransactionKind{models.TxnSessionSettlement, models.TxnSharedExpense, models.TxnPlayerTopup}
 
 // loadTransactionChains reads every settlement and shared expense chain.
 func loadTransactionChains(tx *gorm.DB) ([]*transactionChain, error) {
@@ -221,6 +234,13 @@ func chainHistory(c *transactionChain, amountsOf func(uuid.UUID) versionAmounts,
 			next = amountsOf(c.versions[k+1].ID)
 			total := next.total
 			item.Action, item.NewTotalCents = "amended", &total
+		}
+		if c.root().Kind == models.TxnPlayerTopup {
+			item.TopupBefore = topupHistoryVersion(c.versions[k])
+			item.TopupReversalID = &r.ID
+			if k+1 < len(c.versions) {
+				item.TopupAfter = topupHistoryVersion(c.versions[k+1])
+			}
 		}
 		item.Changes = historyChanges(old, next, users)
 		items = append(items, item)
