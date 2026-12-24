@@ -79,6 +79,15 @@ describe('Profile page', () => {
     expect(refreshUser).not.toHaveBeenCalled();
   });
 
+  it('links every field label to its input', () => {
+    render(<Profile />);
+
+    // A label with no htmlFor leaves the input without an accessible name.
+    expect(screen.getByLabelText('Email')).toHaveValue('jane@example.com');
+    expect(screen.getByLabelText('Nickname')).toHaveValue('');
+    expect(screen.getByLabelText('Phone Number')).toHaveValue('+61400000000');
+  });
+
   it('renders nothing until the user is known', () => {
     vi.mocked(useAuth).mockReturnValue({ user: null, refreshUser } as unknown as ReturnType<typeof useAuth>);
 

@@ -64,11 +64,12 @@ export default function Profile() {
 
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="profile-email" className="block text-sm font-medium text-slate-700 mb-1">
               <Mail className="w-4 h-4 inline mr-2" />
               Email
             </label>
             <input
+              id="profile-email"
               type="email"
               value={user.email}
               disabled
@@ -98,11 +99,12 @@ export default function Profile() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="profile-phone" className="block text-sm font-medium text-slate-700 mb-1">
               <Phone className="w-4 h-4 inline mr-2" />
               Phone Number
             </label>
             <input
+              id="profile-phone"
               type="tel"
               value={phoneNumber}
               onChange={(e) => setPhoneNumber(e.target.value)}
