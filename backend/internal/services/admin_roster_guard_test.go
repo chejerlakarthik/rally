@@ -695,3 +695,25 @@ func TestFoundationF002SecondInviteClaimIsRefused(t *testing.T) {
 		t.Fatalf("auth0_id=%q, want the first claim", got.Auth0ID)
 	}
 }
+
+// The same person signing in twice at once (two tabs, or a repeated callback)
+// is not a second claim: the request that loses the race finds its own subject
+// on the row and gets the member back, as it did before the claim was atomic.
+func TestFoundationF002RepeatedInviteClaimBySameSubjectSucceeds(t *testing.T) {
+	requireDB(t)
+	us := NewUserService("")
+	member := invite(t, us, "sametwice@example.com", "Same Twice")
+	stale := *member
+	profile := &Auth0Profile{Sub: "auth0|same", Email: member.Email, EmailVerified: true}
+
+	if _, _, err := us.RegisterUser(profile); err != nil {
+		t.Fatal(err)
+	}
+	got, err := us.adoptInvite(&stale, profile)
+	if err != nil {
+		t.Fatalf("repeated claim by the same subject: %v", err)
+	}
+	if got.ID != member.ID || got.Auth0ID != "auth0|same" {
+		t.Fatalf("got id=%s auth0_id=%q, want the claimed member", got.ID, got.Auth0ID)
+	}
+}

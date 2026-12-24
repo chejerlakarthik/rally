@@ -166,7 +166,16 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 		return nil, err
 	}
 	if user == nil {
-		return nil, ErrEmailAlreadyLinked
+		// Lost the race. If the winner was this same person (two tabs, or a
+		// repeated callback), the row is theirs and this is not a second claim.
+		var current models.User
+		if err := database.DB.First(&current, "id = ?", existing.ID).Error; err != nil {
+			return nil, err
+		}
+		if current.Auth0ID != profile.Sub {
+			return nil, ErrEmailAlreadyLinked
+		}
+		user = &current
 	}
 
 	if user.IsApproved() {
