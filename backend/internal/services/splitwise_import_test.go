@@ -73,7 +73,7 @@ func TestSplitwiseImportReconcilesHistoryAndInactiveParticipants(t *testing.T) {
 	if rsvps != 0 {
 		t.Fatal("import created RSVPs")
 	}
-	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(50, 0)
+	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(50, 0, PlayDateRange{})
 	if err != nil || total != 2 || len(history) != 2 {
 		t.Fatalf("history %+v total %d err %v", history, total, err)
 	}
@@ -387,7 +387,7 @@ func TestSplitwisePrivateExportReconciliation(t *testing.T) {
 			t.Fatalf("row %d cost differs from allocations", row.Number)
 		}
 	}
-	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(200, 0)
+	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(200, 0, PlayDateRange{})
 	if err != nil || total != int64(r.Sessions) || len(history) != r.Sessions {
 		t.Fatalf("history count %d versus %d (%v)", total, r.Sessions, err)
 	}

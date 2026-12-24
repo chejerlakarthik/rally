@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
@@ -495,4 +496,53 @@ func TestHourlySettlementBindsReviewToSelectedHours(t *testing.T) {
 	}
 	guest["hours_played"] = []int{1}
 	h.as(admin).post(path+"/settle", body).expect(http.StatusCreated)
+}
+
+func TestSessionHistoryFiltersByPlayDateAndRejectsBadDates(t *testing.T) {
+	h := newHarness(t)
+	admin := makeAdmin(t)
+	player := makePlayer(t)
+	for _, date := range []string{"2024-11-10", "2024-11-12", "2024-11-14"} {
+		day, err := time.Parse("2006-01-02", date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := services.NewSessionService().CreateSession(services.CreateSessionInput{
+			Title: "Game " + date, SessionDate: day, StartTime: "20:00", EndTime: "22:00", Courts: 1, CreatedBy: admin.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var body struct {
+		Items []struct {
+			Title string `json:"title"`
+		} `json:"items"`
+		Total int64 `json:"total"`
+	}
+	h.as(player).get("/api/sessions/history?from=2024-11-11&to=2024-11-12").expect(http.StatusOK).decode(&body)
+	if body.Total != 1 || len(body.Items) != 1 || body.Items[0].Title != "Game 2024-11-12" {
+		t.Fatalf("filtered history = %+v", body)
+	}
+	h.as(player).get("/api/sessions/history?from=2024-11-12&to=2024-11-12&limit=1&offset=1").expect(http.StatusOK).decode(&body)
+	if body.Total != 1 || len(body.Items) != 0 {
+		t.Fatalf("page past the end of a filter = %+v", body)
+	}
+	h.as(player).get("/api/sessions/history?from=&to=").expect(http.StatusOK).decode(&body)
+	if body.Total != 3 {
+		t.Fatalf("empty filters must not filter: %+v", body)
+	}
+
+	for _, query := range []string{
+		"from=12-11-2024", "to=2024-13-01", "from=2024-11-12T00:00:00Z", "to=yesterday", "from=2024-02-30",
+		"from=2024-11-13&to=2024-11-12",
+	} {
+		var failure struct {
+			Code string `json:"code"`
+		}
+		h.as(player).get("/api/sessions/history?" + query).expect(http.StatusBadRequest).decode(&failure)
+		if failure.Code != "bad_request" {
+			t.Errorf("%s: code = %q, want bad_request", query, failure.Code)
+		}
+	}
 }

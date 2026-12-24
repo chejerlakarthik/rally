@@ -2,13 +2,16 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/middleware"
 	"github.com/weekday-masters/backend/internal/services"
+	"github.com/weekday-masters/backend/internal/utils"
 )
 
 type SettlementHandler struct {
@@ -208,13 +211,40 @@ func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 // reminded about.
 func (h *SettlementHandler) ListSessionHistory(c *gin.Context) {
 	limit, offset := parsePaging(c)
+	between, err := parsePlayDateRange(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": err.Error()})
+		return
+	}
 
-	items, total, err := h.settlementService.ListPastSessions(limit, offset)
+	items, total, err := h.settlementService.ListPastSessions(limit, offset, between)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "internal", "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
+}
+
+// parsePlayDateRange reads the optional `from` and `to` history filters. Each is
+// a Sydney calendar day as YYYY-MM-DD, both ends inclusive. An empty value means
+// no limit on that end.
+func parsePlayDateRange(c *gin.Context) (services.PlayDateRange, error) {
+	var between services.PlayDateRange
+	for name, target := range map[string]**time.Time{"from": &between.From, "to": &between.To} {
+		raw := c.Query(name)
+		if raw == "" {
+			continue
+		}
+		day, err := utils.ParseDateInSydney(raw)
+		if err != nil {
+			return services.PlayDateRange{}, fmt.Errorf("Invalid %s date. Use YYYY-MM-DD.", name)
+		}
+		*target = &day
+	}
+	if between.From != nil && between.To != nil && between.From.After(*between.To) {
+		return services.PlayDateRange{}, errors.New("The from date must not be after the to date.")
+	}
+	return between, nil
 }
 
 // GetSessionSettlement returns the full breakdown of a settled session, readable
