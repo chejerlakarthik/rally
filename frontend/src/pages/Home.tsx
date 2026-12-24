@@ -4,14 +4,22 @@ import { Users, Calendar, Trophy } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
 import type { Club } from '../types';
+import { takeAccountSwitchRequest } from '../utils/accountSwitch';
 
 export default function Home() {
-  const { login, authError, retryAuth } = useAuth();
+  const { login, loginWithAccountChoice, authError, retryAuth } = useAuth();
   const [club, setClub] = useState<Club | null>(null);
 
   useEffect(() => {
     api.getClub().then(setClub).catch(console.error);
   }, []);
+
+  // A member who chose "Sign in with a different account" arrives here signed
+  // out. Continue to Google's account chooser so they do not have to press
+  // sign-in again. The marker is one-use, so a later visit does nothing.
+  useEffect(() => {
+    if (takeAccountSwitchRequest()) (loginWithAccountChoice || login)();
+  }, [login, loginWithAccountChoice]);
 
   return (
     <div className="min-h-screen bg-slate-50">

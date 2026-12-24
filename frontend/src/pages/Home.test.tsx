@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Home from './Home';
 import { useAuth } from '../context/useAuth';
@@ -9,14 +9,34 @@ vi.mock('../context/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../services/api', () => ({ api: { getClub: vi.fn() } }));
 
 const login = vi.fn();
+const loginWithAccountChoice = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(useAuth).mockReturnValue({ login } as unknown as ReturnType<typeof useAuth>);
+  sessionStorage.clear();
+  vi.mocked(useAuth).mockReturnValue({ login, loginWithAccountChoice } as unknown as ReturnType<typeof useAuth>);
   vi.mocked(api.getClub).mockResolvedValue({} as never);
 });
 
 describe('Home page', () => {
+  it('opens the Google account chooser after a member asked to switch account', async () => {
+    sessionStorage.setItem('rally:switch-account', 'true');
+    render(<Home />);
+
+    await waitFor(() => expect(loginWithAccountChoice).toHaveBeenCalledOnce());
+    expect(login).not.toHaveBeenCalled();
+    // One use only: a later visit must not jump straight to Google.
+    expect(sessionStorage.getItem('rally:switch-account')).toBeNull();
+  });
+
+  it('does not start sign-in by itself on a normal visit', async () => {
+    render(<Home />);
+
+    expect(await screen.findByRole('heading', { name: 'Rally', level: 1 })).toBeInTheDocument();
+    expect(loginWithAccountChoice).not.toHaveBeenCalled();
+    expect(login).not.toHaveBeenCalled();
+  });
+
   it('offers the sign-in action', async () => {
     render(<Home />);
 

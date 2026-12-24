@@ -44,13 +44,13 @@ export async function json(route: Route, body: unknown, status = 200) {
   await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-type Identity = 'visitor' | 'member' | 'admin' | 'pending' | 'removed';
+type Identity = 'visitor' | 'member' | 'admin' | 'pending' | 'rejected' | 'removed';
 type Fixtures = { identity: Identity; app: { user: User } };
 export const test = base.extend<Fixtures>({
   identity: ['member', { option: true }],
   app: [async ({ page, context, identity }, use) => {
     const user: User = { ...member, role: identity === 'admin' ? 'admin' : 'player',
-      membership_status: identity === 'pending' || identity === 'removed' ? identity : 'approved' };
+      membership_status: identity === 'pending' || identity === 'rejected' || identity === 'removed' ? identity : 'approved' };
     const unexpected: string[] = [];
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));

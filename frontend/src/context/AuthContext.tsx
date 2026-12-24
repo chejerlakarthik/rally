@@ -109,6 +109,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }).catch(() => setAuthError('Google sign-in could not start. Please try again.'));
   };
 
+  // Used after a member asks to switch account. Without the prompt, Google
+  // silently reuses the account the browser is already signed in to.
+  const loginWithAccountChoice = () => {
+    setAuthError(null);
+    loginWithRedirect({
+      appState: { returnTo: '/' },
+      authorizationParams: { connection: 'google-oauth2', prompt: 'select_account' },
+    }).catch(() => setAuthError('Google sign-in could not start. Please try again.'));
+  };
+
   const logout = () => {
     api.setAccessToken(null);
     setUser(null);
@@ -141,6 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     stopMemberPreview,
     login,
     loginForInvitation,
+    loginWithAccountChoice,
     authError: authError || (auth0Error ? 'Google sign-in did not finish. Try again or contact your club admin.' : null),
     retryAuth: syncUser,
     logout,
