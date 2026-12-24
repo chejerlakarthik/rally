@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Loader2, PencilLine } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { api } from '../services/api';
+import { useAuth } from '../context/useAuth';
 import SettlementBreakdown from '../components/settlement/SettlementBreakdown';
 import ImportedBreakdown from '../components/settlement/ImportedBreakdown';
+import CorrectionHistory from '../components/money/CorrectionHistory';
+import ReverseTransaction from '../components/money/ReverseTransaction';
 import type { SettlementView } from '../types';
 
 /**
@@ -15,11 +18,14 @@ import type { SettlementView } from '../types';
  */
 export default function SessionSettlement() {
   const { id } = useParams<{ id: string }>();
+  const { isAdmin } = useAuth();
+  const navigate = useNavigate();
   const [search] = useSearchParams();
   const settlementId = search.get('settlement_id') || undefined;
   const [view, setView] = useState<SettlementView | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     if (!id) return;
@@ -30,7 +36,7 @@ export default function SessionSettlement() {
       .catch((e: { response?: { status?: number } }) => { if (active) setError(e.response?.status === 404 ? 'This split is unavailable. The session may not have been settled, or may no longer exist.' : 'Could not load this split. Please try again.'); })
       .finally(() => { if (active) setIsLoading(false); });
     return () => { active = false; };
-  }, [id, settlementId]);
+  }, [id, settlementId, revision]);
 
   if (isLoading) {
     return (
@@ -68,7 +74,37 @@ export default function SessionSettlement() {
         </div>
       )}
 
+      {!view.reversed_at && view.amended && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-semibold">Amended</p>
+          <p className="mt-0.5">These are the amended figures. Balances are recalculated from them.{view.reason && <> Reason: {view.reason}</>}</p>
+        </div>
+      )}
+
+      {isAdmin && !view.reversed_at && !view.imported && view.settlement_id && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+          {view.transaction_id && (
+            <Link to={`/admin/transactions/${view.transaction_id}/amend`} aria-label={`Amend ${view.session.title}`}
+              className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-primary-700 underline sm:min-h-0">
+              <PencilLine className="h-4 w-4" aria-hidden="true" />Amend
+            </Link>
+          )}
+          <ReverseTransaction name={view.session.title} noun="settlement"
+            buttonClassName="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-slate-600 underline sm:min-h-0"
+            consequence="This undoes the settlement for every player and returns the session to awaiting settlement. Each player is notified."
+            reverse={(body) => api.reverseSettlement(view.settlement_id as string, body)}
+            onReversed={() => {
+              window.dispatchEvent(new Event('rally:balances-changed'));
+              // Show the reversed settlement by its ID: the session itself is now unsettled.
+              navigate(`/sessions/${view.session.id}/settlement?settlement_id=${view.settlement_id}`, { replace: true });
+              setRevision((value) => value + 1);
+            }} />
+        </div>
+      )}
+
       {view.imported ? <ImportedBreakdown session={view.imported} /> : <SettlementBreakdown preview={view} rates={view.rates} showRates />}
+
+      <CorrectionHistory history={view.history} />
     </div>
   );
 }

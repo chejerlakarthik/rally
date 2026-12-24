@@ -19,3 +19,8 @@ it('keeps historical receipt identity in safe routes and rejects extra query par
  expect(safeNotificationPath(`/sessions/${id}?settlement_id=${id}`)).toBeNull();
  expect(safeNotificationPath(`/sessions/${id}/settlement?settlement_id=bad`)).toBeNull();
 });
+it('opens an amended settlement on its split and an amended shared expense on Money', () => {
+ expect(notificationDestination({ type: 'transaction_amended', session_id: id, settlement_id: id })).toBe(`/sessions/${id}/settlement?settlement_id=${id}`);
+ expect(notificationDestination({ type: 'transaction_amended', session_id: id })).toBe(`/sessions/${id}/settlement`);
+ expect(notificationDestination({ type: 'transaction_amended' })).toBe('/money');
+});

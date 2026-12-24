@@ -14,6 +14,7 @@ import HeadToHead from './pages/HeadToHead';
 import Money from './pages/Money';
 import SessionSettlement from './pages/SessionSettlement';
 import AdminSettlement from './pages/AdminSettlement';
+import AdminTransactionAmend from './pages/AdminTransactionAmend';
 import SessionDetail from './pages/SessionDetail';
 import Profile from './pages/Profile';
 import Admin from './pages/Admin';
@@ -78,6 +79,7 @@ function AppRoutes() {
         <Route path="/assistant" element={<ProtectedRoute><Assistant /></ProtectedRoute>} />
         <Route path="/admin/sessions/:id/expense" element={<ProtectedRoute requireAdmin><AdminExpense /></ProtectedRoute>} />
         <Route path="/admin/expenses/new" element={<ProtectedRoute requireAdmin><AdminSharedExpense /></ProtectedRoute>} />
+        <Route path="/admin/transactions/:id/amend" element={<ProtectedRoute requireAdmin><AdminTransactionAmend /></ProtectedRoute>} />
         <Route path="/dashboard" element={
           <ProtectedRoute>
             <Dashboard />
