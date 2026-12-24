@@ -1543,7 +1543,7 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1570,17 +1570,16 @@ paths:
   /accounts/activity:
     get:
       tags: [Ledger]
-      summary: Ledger activities with complete game splits
+      summary: Ledger activities and correction history
       description: >
-        One expandable activity per game. Imported regular and extra-hour rows on
-        the same play date form one game. Native settlement transactions stay
-        distinct. Mine selects games the caller participated in while retaining
-        every account share. Grouping happens before paging. Non-game account
-        entries keep their full running balances. The total counts activities.
+        Related native top-up, settlement and shared expense transactions form
+        one activity per chain. Imported regular and extra-hour rows on the same
+        play date form one game. Grouping precedes member and type filters and paging.
+        A reversal follows its original transaction type. Balances use full history.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1837,12 +1836,12 @@ paths:
   /admin/transactions/{id}/reverse:
     post:
       tags: [Ledger]
-      summary: Reverse a session settlement or shared expense
+      summary: Reverse a settlement, shared expense or native top-up
       description: >
         Posts the exact negation of the current version, dated at the original's
-        occurred_at, with the reason stored as correction_reason. Only session
-        settlements and shared expenses have a handler; every other kind is refused
-        with not_correctable, as is a reversal. A session settlement goes through the
+        occurred_at, with the reason stored as correction_reason. Session
+        settlements, shared expenses and native top-ups are supported. A top-up
+        requires a fresh preview obtained with topup_reversal set to true. A session settlement goes through the
         settlement reversal path and leaves the session awaiting settlement. Runs as a
         reviewed money operation (action reverse_transaction): a retry with the same
         request_id and contents returns the first reversal. Plain reversal keeps its
@@ -1860,6 +1859,7 @@ paths:
               properties:
                 reason: { type: string, minLength: 1, maxLength: 1000, description: Trimmed; no control characters except newlines. }
                 request_id: { type: string, format: uuid }
+                expected_fingerprint: { type: string, description: Required for a reviewed native top-up reversal. }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
@@ -1871,7 +1871,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: not_current (already amended or reversed) or request_conflict.
+          description: not_current (already amended or reversed), stale_preview or request_conflict.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -3977,9 +3977,9 @@ components:
       type: object
       required: [id, occurred_at]
       description: >
-        One member movement, one game, or one shared expense. A settlement or shared
-        expense chain (the original, its replacements and their reversals) is one
-        activity at its current version; its reversals are not listed separately.
+        One member movement, one game, or one shared expense. A native top-up,
+        settlement, or shared expense chain normally appears at its current version,
+        with earlier versions and inverses retained in history.
       oneOf:
         - required: [entry]
         - required: [game]
@@ -3989,6 +3989,9 @@ components:
         occurred_at: { type: string, format: date-time, description: Last accounting posting for this activity }
         entry:
           $ref: "#/components/schemas/LedgerEntryView"
+        topup_history:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
         game:
           $ref: "#/components/schemas/LedgerGameView"
         expense:
@@ -4080,16 +4083,28 @@ components:
         reason: { type: string }
         old_total_cents: { type: integer, format: int64 }
         new_total_cents: { type: integer, format: int64, description: Absent for a reversal. }
+        topup_before: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_after: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_reversal_id: { type: string, format: uuid }
         changes:
           type: array
           description: Only members whose amount changed.
           items: { $ref: "#/components/schemas/AmendChange" }
 
+    TopupHistoryVersion:
+      type: object
+      required: [transaction_id, occurred_at, description]
+      properties:
+        transaction_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        description: { type: string }
+
     AmendChange:
       type: object
       description: >
         One member's amount on the old and new version: their charge (guests
-        included) for a settlement, their share for a shared expense. The paid fields
+        included) for a settlement, their share for a shared expense, or their credit
+        for a top-up. The paid fields
         carry a shared expense payer's outlay. A missing member counts as zero.
       properties:
         user_id: { type: string, format: uuid }
@@ -4107,10 +4122,19 @@ components:
         shuttle_units: { type: integer }
         shuttle_value_cents: { type: integer, format: int64 }
 
+    TopupFields:
+      type: object
+      required: [user_id, amount_cents, occurred_on]
+      properties:
+        user_id: { type: string, format: uuid }
+        amount_cents: { type: integer, format: int64, minimum: 1 }
+        occurred_on: { type: string, format: date, description: Sydney date }
+        description: { type: string, maxLength: 1000 }
+
     AmendSeed:
       type: object
       properties:
-        kind: { type: string, enum: [session_settlement, shared_expense] }
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
         transaction_id: { type: string, format: uuid }
         actionable: { type: boolean }
         settlement:
@@ -4120,6 +4144,11 @@ components:
             session_title: { type: string }
             settlement_id: { type: string, format: uuid }
             input: { $ref: "#/components/schemas/SettlementRequest" }
+        topup:
+          type: object
+          properties:
+            input: { $ref: "#/components/schemas/TopupFields" }
+            member_name: { type: string }
         expense:
           type: object
           properties:
@@ -4129,9 +4158,11 @@ components:
     AmendRequest:
       type: object
       description: >
-        Send settlement for a session settlement and expense for a shared expense.
+        Send settlement for a session settlement, expense for a shared expense, or topup for a native top-up.
         Omitted settlement rates and lines fall back to the version being amended.
       properties:
+        topup: { $ref: "#/components/schemas/TopupFields" }
+        topup_reversal: { type: boolean, description: Preview the exact inverse instead of supplying replacement inputs. }
         settlement: { $ref: "#/components/schemas/SettlementRequest" }
         expense: { $ref: "#/components/schemas/SharedExpenseInput" }
         reason: { type: string, minLength: 1, maxLength: 1000, description: Required to confirm. }
@@ -4141,7 +4172,7 @@ components:
     AmendPreview:
       type: object
       properties:
-        kind: { type: string, enum: [session_settlement, shared_expense] }
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
         transaction_id: { type: string, format: uuid }
         fingerprint: { type: string }
         title: { type: string }
@@ -4156,6 +4187,16 @@ components:
           properties:
             before: { $ref: "#/components/schemas/AmendAssets" }
             after: { $ref: "#/components/schemas/AmendAssets" }
+        topup_balances:
+          type: array
+          items:
+            type: object
+            required: [user_id, member_name, before_cents, after_cents]
+            properties:
+              user_id: { type: string, format: uuid }
+              member_name: { type: string }
+              before_cents: { type: integer, format: int64 }
+              after_cents: { type: integer, format: int64 }
         settlement_preview: { $ref: "#/components/schemas/SettlementPreview" }
         expense_preview: { $ref: "#/components/schemas/SharedExpensePreview" }
 

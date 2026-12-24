@@ -213,8 +213,12 @@ func (s *LedgerService) ClubAccountID(tx *gorm.DB, kind models.AccountKind) (uui
 // EnsurePlayerAccount creates a member's account if they do not have one yet.
 // Idempotent, so it is safe to call on every approval path.
 func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid.UUID, error) {
+	return ensurePlayerAccount(database.DB, userID, name)
+}
+
+func ensurePlayerAccount(db *gorm.DB, userID uuid.UUID, name string) (uuid.UUID, error) {
 	var account models.Account
-	err := database.DB.Where("user_id = ?", userID).First(&account).Error
+	err := db.Where("user_id = ?", userID).First(&account).Error
 	if err == nil {
 		return account.ID, nil
 	}
@@ -227,8 +231,15 @@ func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid
 		UserID: &userID,
 		Name:   name,
 	}
-	if err := database.DB.Create(&account).Error; err != nil {
-		return uuid.Nil, err
+	result := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}}, DoNothing: true}).Create(&account)
+	if result.Error != nil {
+		return uuid.Nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		account = models.Account{}
+		if err := db.Where("user_id = ?", userID).First(&account).Error; err != nil {
+			return uuid.Nil, err
+		}
 	}
 	return account.ID, nil
 }

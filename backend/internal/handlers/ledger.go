@@ -189,12 +189,10 @@ func (h *LedgerHandler) getHistory(c *gin.Context, groupGames bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be mine or all"})
 		return
 	}
-	switch c.DefaultQuery("type", "all") {
-	case "all":
-	case "topup":
-		filter.TopupsOnly = true
+	switch filter.Type = c.DefaultQuery("type", "all"); filter.Type {
+	case "all", "session", "topup", "shared_expense":
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "type must be all or topup"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "type must be all, session, topup or shared_expense"})
 		return
 	}
 	var items interface{}

@@ -22,8 +22,8 @@ test('member can read balances, filter the ledger and recover failed reads', asy
   await page.getByText('Show my transactions only', { exact: true }).click();
   await expect(page.getByRole('switch', { name: 'Show my transactions only' })).not.toBeChecked();
   await expect.poll(() => filters[filters.length - 1]).toBe('all:all:0');
-  await page.getByText('Top-ups only', { exact: true }).click();
-  await expect(page.getByRole('switch', { name: 'Top-ups only' })).toBeChecked();
+  await page.getByRole('combobox', { name: 'Transaction type' }).selectOption('topup');
+  await expect(page.getByRole('combobox', { name: 'Transaction type' })).toHaveValue('topup');
   await expect.poll(() => filters[filters.length - 1]).toBe('all:topup:0');
   expect(filters[0]).toBe('mine:all:0');
   await page.getByRole('tab', { name: 'Club assets' }).click();

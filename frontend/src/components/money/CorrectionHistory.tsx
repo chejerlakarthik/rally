@@ -24,6 +24,16 @@ export default function CorrectionHistory({ history, className = '' }: { history
                 {' '}<span className="break-words">Reason: {item.reason}</span>
               </p>
               <p className="mt-1 tabular-nums">Total {formatCents(item.old_total_cents)} → {formatCents(item.new_total_cents ?? 0)}</p>
+              {item.topup_before && (
+                <p className="mt-1 break-words">
+                  {formatInTimeZone(item.topup_before.occurred_at, 'Australia/Sydney', 'd MMM yyyy')}
+                  {item.topup_before.description && ` · ${item.topup_before.description}`}
+                  {item.topup_after && <>
+                    {' → '}{formatInTimeZone(item.topup_after.occurred_at, 'Australia/Sydney', 'd MMM yyyy')}
+                    {item.topup_after.description && ` · ${item.topup_after.description}`}
+                  </>}
+                </p>
+              )}
               {changed.length > 0 && <p className="mt-1 break-words tabular-nums">
                 {changed.map((change) => {
                   const share = `${change.member_name} ${formatCents(change.old_cents)} → ${formatCents(change.new_cents)}`;

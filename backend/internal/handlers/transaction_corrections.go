@@ -109,8 +109,9 @@ func (h *LedgerHandler) AmendTransaction(c *gin.Context) {
 }
 
 type reverseTransactionRequest struct {
-	Reason    string    `json:"reason"`
-	RequestID uuid.UUID `json:"request_id"`
+	Reason              string    `json:"reason"`
+	RequestID           uuid.UUID `json:"request_id"`
+	ExpectedFingerprint string    `json:"expected_fingerprint,omitempty"`
 }
 
 // ReverseTransaction undoes a settlement or shared expense with its exact
@@ -130,7 +131,7 @@ func (h *LedgerHandler) ReverseTransaction(c *gin.Context) {
 	if !decodeAmendRequest(c, &req) {
 		return
 	}
-	reversal, err := h.corrector.Reverse(id, req.Reason, req.RequestID, actor)
+	reversal, err := h.corrector.Reverse(id, req.Reason, req.RequestID, actor, req.ExpectedFingerprint)
 	if err != nil {
 		respondCorrectionError(c, err)
 		return

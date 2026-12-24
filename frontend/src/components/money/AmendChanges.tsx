@@ -45,7 +45,7 @@ function Amount({ cents, units }: { cents: number; units?: number }) {
 export default function AmendChanges({ preview, noun, assets }: {
   preview: AmendPreview;
   /** "charge" for a session, "share" for a shared expense. */
-  noun: 'charge' | 'share';
+  noun: 'charge' | 'share' | 'top-up';
   /** Asset rows to show. Rows not listed show only when they change. */
   assets: AssetKey[];
 }) {

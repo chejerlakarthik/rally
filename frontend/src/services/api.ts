@@ -29,6 +29,7 @@ import type {
   MyBalance,
   PersonalSpend,
   LedgerActivityView,
+  LedgerTypeFilter,
   Transaction,
   BalanceCorrection,
   AssetPurchase,
@@ -354,10 +355,10 @@ class ApiService {
     return response.data;
   }
 
-  async getLedgerActivity(scope: 'mine' | 'all', topupsOnly: boolean, limit = 50, offset = 0): Promise<{ items: LedgerActivityView[]; total: number }> {
+  async getLedgerActivity(scope: 'mine' | 'all', type: LedgerTypeFilter, limit = 50, offset = 0): Promise<{ items: LedgerActivityView[]; total: number }> {
     const response = await this.client.get<{ items: LedgerActivityView[]; total: number }>(
       '/accounts/activity',
-      { params: { scope, type: topupsOnly ? 'topup' : 'all', limit, offset } }
+      { params: { scope, type, limit, offset } }
     );
     return { items: response.data.items ?? [], total: response.data.total ?? 0 };
   }

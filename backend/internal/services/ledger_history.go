@@ -17,6 +17,7 @@ type LedgerEntryView struct {
 	ID                uuid.UUID              `json:"id"`
 	OccurredAt        time.Time              `json:"occurred_at"`
 	Kind              models.TransactionKind `json:"kind"`
+	OriginalKind      models.TransactionKind `json:"-"`
 	Description       string                 `json:"description"`
 	Category          string                 `json:"category"`
 	Source            string                 `json:"source,omitempty"`
@@ -38,7 +39,7 @@ type LedgerEntryView struct {
 // as a bind placeholder.
 // Ambiguous titles remain "other" instead of guessing from a positive amount.
 const ledgerHistorySQL = `WITH history AS (
-	SELECT e.id, e.account_id, e.transaction_id, e.created_at, t.occurred_at, t.kind, t.description,
+	SELECT e.id, e.account_id, e.transaction_id, e.created_at, t.occurred_at, t.kind, t.description, COALESCE(original.kind, t.kind) AS original_kind,
 	       a.user_id,
 	       COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1),
 	                regexp_replace(a.name, ' \((removed|inactive)\)$', '')) AS member_name,
@@ -88,15 +89,29 @@ const ledgerHistorySQL = `WITH history AS (
 	JOIN accounts a ON a.id = e.account_id
 	LEFT JOIN users u ON u.id = a.user_id
 	LEFT JOIN splitwise_records r ON r.transaction_id = t.id
+	LEFT JOIN transactions original ON original.id = t.reverses_transaction_id
 	WHERE a.kind = 'player'
 )
 `
 
 type LedgerHistoryFilter struct {
-	UserID     *uuid.UUID // nil includes all player accounts, including inactive ones.
-	TopupsOnly bool
-	Limit      int
-	Offset     int
+	UserID *uuid.UUID // nil includes all player accounts, including inactive ones.
+	Type   string
+	Limit  int
+	Offset int
+}
+
+func (f LedgerHistoryFilter) classification() (string, models.TransactionKind) {
+	if f.Type == "topup" {
+		return "topup", models.TxnPlayerTopup
+	}
+	switch f.Type {
+	case "session":
+		return "session", models.TxnSessionSettlement
+	case "shared_expense":
+		return "shared_expense", models.TxnSharedExpense
+	}
+	return "", ""
 }
 
 // Entries computes full balances first, filters second, and pages last. The
@@ -114,8 +129,9 @@ func (s *LedgerService) Entries(filter LedgerHistoryFilter) ([]LedgerEntryView, 
 		where += " AND user_id = ?"
 		args = append(args, *filter.UserID)
 	}
-	if filter.TopupsOnly {
-		where += " AND category = 'topup'"
+	if category, kind := filter.classification(); category != "" {
+		where += " AND (category = ? OR original_kind = ?)"
+		args = append(args, category, kind)
 	}
 	var total int64
 	if err := database.DB.Raw(ledgerHistorySQL+"SELECT COUNT(*) FROM history"+where, args...).Scan(&total).Error; err != nil {

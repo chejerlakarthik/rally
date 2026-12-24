@@ -9,6 +9,7 @@ import (
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
+	"github.com/weekday-masters/backend/internal/utils"
 )
 
 // Spec 018 routes: GET/POST /api/admin/transactions/:id/amend[/preview] and
@@ -201,11 +202,12 @@ func TestAmendAndReverseSharedExpenseOverHTTP(t *testing.T) {
 	h.as(admin).post(base+"/amend", map[string]any{"expense": expense, "reason": "Tip", "request_id": uuid.NewString(), "expected_fingerprint": amendPreview.Fingerprint}).
 		expect(http.StatusCreated).decode(&result)
 
-	// Every approved member can see the shares.
+	// The shared-expense filter preserves the full group and excludes top-ups.
+	topup(t, h, admin, a, 2000)
 	var activity struct {
 		Items []services.LedgerActivityView `json:"items"`
 	}
-	h.as(b).get("/api/accounts/activity?scope=all").expect(http.StatusOK).decode(&activity)
+	h.as(b).get("/api/accounts/activity?scope=all&type=shared_expense&limit=1").expect(http.StatusOK).decode(&activity)
 	if len(activity.Items) != 1 {
 		t.Fatalf("items: %+v", activity.Items)
 	}
@@ -230,7 +232,9 @@ func TestAmendAndReverseSharedExpenseOverHTTP(t *testing.T) {
 func TestAmendRoutesRefuseOtherKinds(t *testing.T) {
 	h := newHarness(t)
 	admin, player := makeAdmin(t), makePlayer(t)
-	id := topup(t, h, admin, player, 5000)
+	var txn models.Transaction
+	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&txn)
+	id := txn.ID
 	body := h.as(admin).get(fmt.Sprintf("/api/admin/transactions/%s/amend", id)).expect(http.StatusUnprocessableEntity).ledgerError()
 	if body.Code != "not_correctable" {
 		t.Fatalf("code %s", body.Code)
@@ -238,4 +242,71 @@ func TestAmendRoutesRefuseOtherKinds(t *testing.T) {
 	h.as(admin).get("/api/admin/transactions/not-a-uuid/amend").expect(http.StatusBadRequest)
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/amend/preview", uuid.New()), map[string]any{}).expect(http.StatusNotFound)
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/amend", id), "not an object").expect(http.StatusBadRequest)
+}
+
+func TestReviewedTopupAmendAndReverseOverHTTP(t *testing.T) {
+	h := newHarness(t)
+	admin, originalMember, recipient := makeAdmin(t), makePlayer(t), makePlayer(t)
+	id := topup(t, h, admin, originalMember, 5000)
+	base := "/api/admin/transactions/" + id
+	var seed services.AmendSeed
+	h.as(admin).get(base + "/amend").expect(http.StatusOK).decode(&seed)
+	if seed.Topup == nil || seed.Topup.Input.AmountCents != 5000 || seed.Topup.Input.UserID != originalMember.ID {
+		t.Fatalf("bad top-up seed: %+v", seed)
+	}
+	input := seed.Topup.Input
+	input.UserID, input.AmountCents, input.OccurredOn, input.Description = recipient.ID, 4000, "2024-04-02", "Corrected bank transfer"
+	body := map[string]any{"topup": input, "reason": "Wrong recipient and amount", "request_id": uuid.New()}
+	var preview services.AmendPreview
+	h.as(originalMember).post(base+"/amend/preview", body).expect(http.StatusForbidden)
+	h.as(admin).post(base+"/amend/preview", body).expect(http.StatusOK).decode(&preview)
+	if preview.Assets.Before.BankCents != 5000 || preview.Assets.After.BankCents != 4000 || len(preview.TopupBalances) != 2 {
+		t.Fatalf("bad top-up review: %+v", preview)
+	}
+
+	// A separate payment changes the bank after review.
+	topup(t, h, admin, originalMember, 1000)
+	body["expected_fingerprint"] = preview.Fingerprint
+	stale := h.as(admin).post(base+"/amend", body).expect(http.StatusConflict).ledgerError()
+	if stale.Code != "stale_preview" {
+		t.Fatalf("expected a fresh review, got %s", stale.Code)
+	}
+	h.as(admin).post(base+"/amend/preview", body).expect(http.StatusOK).decode(&preview)
+	body["expected_fingerprint"] = preview.Fingerprint
+	var result, replay services.AmendResult
+	h.as(admin).post(base+"/amend", body).expect(http.StatusCreated).decode(&result)
+	h.as(admin).post(base+"/amend", body).expect(http.StatusCreated).decode(&replay)
+	if result.Replacement.ID != replay.Replacement.ID || result.Reversal.ID != replay.Reversal.ID ||
+		result.Replacement.Description != input.Description ||
+		result.Replacement.OccurredAt.In(utils.SydneyLocation).Format("2006-01-02") != input.OccurredOn {
+		t.Fatalf("bad result/replay: %+v / %+v", result, replay)
+	}
+
+	var activity struct {
+		Items []services.LedgerActivityView `json:"items"`
+		Total int                           `json:"total"`
+	}
+	h.as(originalMember).get("/api/accounts/activity?type=topup&limit=1&offset=1").expect(http.StatusOK).decode(&activity)
+	if activity.Total != 2 || len(activity.Items) != 1 || activity.Items[0].Entry.TransactionID != result.Replacement.ID ||
+		activity.Items[0].Entry.AmountCents != 0 || len(activity.Items[0].TopupHistory) != 1 {
+		t.Fatalf("former member's filtered ledger: %+v", activity)
+	}
+
+	current := "/api/admin/transactions/" + result.Replacement.ID.String()
+	reversal := map[string]any{"reason": "Transfer duplicated", "request_id": uuid.New()}
+	h.as(admin).post(current+"/reverse", reversal).expect(http.StatusConflict)
+	h.as(admin).post(current+"/amend/preview", map[string]any{"topup_reversal": true}).expect(http.StatusOK).decode(&preview)
+	reversal["expected_fingerprint"] = preview.Fingerprint
+	var inverse models.Transaction
+	h.as(admin).post(current+"/reverse", reversal).expect(http.StatusCreated).decode(&inverse)
+	if inverse.ReversesTransactionID == nil || *inverse.ReversesTransactionID != result.Replacement.ID {
+		t.Fatalf("incorrect inverse: %+v", inverse)
+	}
+	var raw struct {
+		Items []services.LedgerEntryView `json:"items"`
+	}
+	h.as(recipient).get("/api/accounts/entries?type=topup").expect(http.StatusOK).decode(&raw)
+	if len(raw.Items) != 2 || raw.Items[0].Kind != models.TxnReversal || raw.Items[0].BalanceAfterCents != 0 {
+		t.Fatalf("raw filtered ledger: %+v", raw)
+	}
 }

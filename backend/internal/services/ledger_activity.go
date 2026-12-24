@@ -22,12 +22,14 @@ import (
 // each replacement and their reversals, shown at the current version with the
 // history inside.
 type LedgerActivityView struct {
-	ID         uuid.UUID          `json:"id"`
-	OccurredAt time.Time          `json:"occurred_at"`
-	Entry      *LedgerEntryView   `json:"entry,omitempty"`
-	Game       *LedgerGameView    `json:"game,omitempty"`
-	Expense    *LedgerExpenseView `json:"expense,omitempty"`
-	order      ledgerOrder
+	ID           uuid.UUID           `json:"id"`
+	OccurredAt   time.Time           `json:"occurred_at"`
+	Entry        *LedgerEntryView    `json:"entry,omitempty"`
+	Game         *LedgerGameView     `json:"game,omitempty"`
+	Expense      *LedgerExpenseView  `json:"expense,omitempty"`
+	TopupHistory []LedgerHistoryItem `json:"topup_history,omitempty"`
+	formerTopups map[uuid.UUID]LedgerEntryView
+	order        ledgerOrder
 }
 
 type LedgerGameView struct {
@@ -131,17 +133,6 @@ type gameActivityBuilder struct {
 // Activity groups before filtering and paging. Reading a consistent snapshot
 // keeps source shares, account balances and page totals in step during writes.
 func (s *LedgerService) Activity(filter LedgerHistoryFilter) ([]LedgerActivityView, int64, error) {
-	if filter.TopupsOnly {
-		entries, total, err := s.Entries(filter)
-		if err != nil {
-			return nil, 0, err
-		}
-		views := make([]LedgerActivityView, 0, len(entries))
-		for i := range entries {
-			views = append(views, LedgerActivityView{ID: entries[i].ID, OccurredAt: entries[i].OccurredAt, Entry: &entries[i]})
-		}
-		return views, total, nil
-	}
 	if filter.Limit <= 0 || filter.Limit > 200 {
 		filter.Limit = 50
 	}
@@ -155,7 +146,14 @@ func (s *LedgerService) Activity(filter LedgerHistoryFilter) ([]LedgerActivityVi
 		if err != nil {
 			return err
 		}
+		category, kind := filter.classification()
 		for _, item := range all {
+			if category != "" &&
+				!(item.Entry != nil && (item.Entry.Category == category || item.Entry.OriginalKind == kind)) &&
+				!(category == "session" && item.Game != nil) &&
+				!(category == "shared_expense" && item.Expense != nil) {
+				continue
+			}
 			if filter.UserID != nil {
 				mine := item.Entry != nil && item.Entry.UserID != nil && *item.Entry.UserID == *filter.UserID
 				if item.Game != nil {
@@ -173,6 +171,10 @@ func (s *LedgerService) Activity(filter LedgerHistoryFilter) ([]LedgerActivityVi
 							break
 						}
 					}
+				}
+				if former, ok := item.formerTopups[*filter.UserID]; ok {
+					item.Entry = &former
+					mine = true
 				}
 				if !mine {
 					continue
@@ -196,8 +198,12 @@ func readLedgerActivities(tx *gorm.DB) ([]LedgerActivityView, error) {
 	byAccount := map[uuid.UUID][]LedgerEntryView{}
 	transactionEnd := map[uuid.UUID]ledgerOrder{}
 	category := map[uuid.UUID]string{}
+	topupEntries := map[uuid.UUID]LedgerEntryView{}
 	for _, e := range history {
 		byAccount[e.AccountID] = append(byAccount[e.AccountID], e)
+		if e.Kind == models.TxnPlayerTopup && e.UserID != nil {
+			topupEntries[e.TransactionID] = e
+		}
 		transactionEnd[e.TransactionID] = entryOrder(e)
 		if _, ok := category[e.TransactionID]; !ok {
 			category[e.TransactionID] = e.Category
@@ -309,12 +315,44 @@ func readLedgerActivities(tx *gorm.DB) ([]LedgerActivityView, error) {
 	if err != nil {
 		return nil, err
 	}
-	var expenses []LedgerActivityView
+	var otherActivities []LedgerActivityView
 	for _, chain := range chains {
 		boundaryTxn := chain.boundary()
 		boundary := orderOf(boundaryTxn)
 		display := chain.last()
 		switch chain.root().Kind {
+		case models.TxnPlayerTopup:
+			entry, exists := topupEntries[display.ID]
+			if !exists {
+				continue
+			}
+			entry.BalanceAfterCents = balanceAt(entry.AccountID, boundary)
+			entry.Reversed = !chain.live()
+			activity := LedgerActivityView{ID: chain.root().ID, OccurredAt: boundaryTxn.OccurredAt, Entry: &entry, order: boundary}
+			activity.TopupHistory = chainHistory(chain, func(id uuid.UUID) versionAmounts {
+				version, ok := topupEntries[id]
+				if !ok {
+					return versionAmounts{}
+				}
+				return versionAmounts{total: version.AmountCents, amounts: map[uuid.UUID]int64{*version.UserID: version.AmountCents}}
+			}, users)
+			activity.formerTopups = map[uuid.UUID]LedgerEntryView{}
+			for _, version := range chain.versions {
+				prior, ok := topupEntries[version.ID]
+				if ok && *prior.UserID != *entry.UserID {
+					former := entry
+					former.UserID = prior.UserID
+					former.MemberName = prior.MemberName
+					former.Inactive = prior.Inactive
+					former.AmountCents = 0
+					former.BalanceAfterCents = balanceAt(prior.AccountID, boundary)
+					activity.formerTopups[*prior.UserID] = former
+				}
+			}
+			for _, txn := range chain.grouped() {
+				represented[txn.ID] = true
+			}
+			otherActivities = append(otherActivities, activity)
 		case models.TxnSessionSettlement:
 			record := settlementByTxn[display.ID]
 			if record == nil || record.Session == nil {
@@ -426,12 +464,12 @@ func readLedgerActivities(tx *gorm.DB) ([]LedgerActivityView, error) {
 			for _, t := range chain.grouped() {
 				represented[t.ID] = true
 			}
-			expenses = append(expenses, LedgerActivityView{ID: chain.root().ID, OccurredAt: boundaryTxn.OccurredAt, Expense: view, order: boundary})
+			otherActivities = append(otherActivities, LedgerActivityView{ID: chain.root().ID, OccurredAt: boundaryTxn.OccurredAt, Expense: view, order: boundary})
 		}
 	}
 
-	activities := make([]LedgerActivityView, 0, len(games)+len(expenses)+len(history))
-	activities = append(activities, expenses...)
+	activities := make([]LedgerActivityView, 0, len(games)+len(otherActivities)+len(history))
+	activities = append(activities, otherActivities...)
 	for _, g := range games {
 		game := g.activity.Game
 		game.Shares = make([]LedgerGameShare, 0, len(g.shares))

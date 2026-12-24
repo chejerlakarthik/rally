@@ -1,4 +1,6 @@
 import { Split } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import CorrectionHistory from './CorrectionHistory';
 import { formatInTimeZone } from 'date-fns-tz';
 import { formatCents } from './format';
 import { CATEGORIES } from './categories';
@@ -17,6 +19,8 @@ export default function LedgerList({ entries, showMember = false, userId, onChan
         const entry = activity.entry;
         if (!entry) return null;
         const isCredit = entry.amount_cents >= 0;
+        const canCorrect = onChanged && entry.kind === 'player_topup' && !entry.reversed;
+        const amendURL = `/admin/transactions/${entry.transaction_id}/amend`;
         const { label, Icon, style } = CATEGORIES[entry.category] ?? CATEGORIES.other;
         return (
           <li key={entry.id} className="flex items-start gap-3 p-4">
@@ -39,8 +43,19 @@ export default function LedgerList({ entries, showMember = false, userId, onChan
                 {entry.source === 'splitwise' && <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-emerald-800" title="Imported from Splitwise">
                   <Split className="h-3 w-3" aria-hidden="true" />Source: Splitwise
                 </span>}
+                {activity.topup_history?.some((item) => item.action === 'amended') && <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Amended</span>}
                 {entry.reversed && <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Reversed</span>}
+                {canCorrect && <>
+                  <Link className="underline" to={amendURL} aria-label={`Amend ${entry.description || 'top-up'}`}>Amend</Link>
+                  <Link className="underline" to={`${amendURL}?action=reverse`} aria-label={`Reverse ${entry.description || 'top-up'}`}>Reverse</Link>
+                </>}
               </div>
+              {activity.topup_history && activity.topup_history.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-slate-600">View correction history</summary>
+                  <CorrectionHistory history={activity.topup_history} className="mt-2" />
+                </details>
+              )}
             </div>
           </li>
         );

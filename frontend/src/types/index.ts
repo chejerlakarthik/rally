@@ -288,12 +288,22 @@ export interface LedgerEntryView {
   reversed: boolean;
 }
 
+export type LedgerTypeFilter = 'all' | 'session' | 'topup' | 'shared_expense';
+
+export interface TopupFields {
+  user_id: string;
+  amount_cents: number;
+  occurred_on: string;
+  description: string;
+}
+
 export interface LedgerActivityView {
   id: string;
   occurred_at: string;
   entry?: LedgerEntryView;
   game?: LedgerGameView;
   expense?: LedgerExpenseView;
+  topup_history?: CorrectionHistoryItem[];
 }
 
 // --- Amend and reverse (spec 018) -------------------------------------------
@@ -309,6 +319,12 @@ export interface CorrectionChange {
   new_paid_cents?: number;
 }
 
+interface TopupHistoryVersion {
+  transaction_id: string;
+  occurred_at: string;
+  description: string;
+}
+
 /** One step in a chain's history, listed newest first. */
 export interface CorrectionHistoryItem {
   action: 'amended' | 'reversed';
@@ -318,6 +334,8 @@ export interface CorrectionHistoryItem {
   old_total_cents: number;
   new_total_cents?: number;
   changes: CorrectionChange[];
+  topup_before?: TopupHistoryVersion;
+  topup_after?: TopupHistoryVersion;
 }
 
 /** A shared expense chain as one ledger row. */
@@ -361,6 +379,7 @@ export interface AmendSeed {
     input: Omit<SettlementInput, 'lines'> & { lines?: Array<Omit<ChargeLine, 'amount_cents'>> };
   };
   expense?: { input: SharedExpenseInput; from_ledger: boolean };
+  topup?: { input: TopupFields; member_name: string };
 }
 
 export interface AssetSnapshot {
@@ -373,6 +392,8 @@ export interface AssetSnapshot {
 export interface AmendRequest {
   settlement?: SettlementInput;
   expense?: SharedExpenseInput;
+  topup?: TopupFields;
+  topup_reversal?: boolean;
 }
 
 export interface AmendPreview {
@@ -386,6 +407,7 @@ export interface AmendPreview {
   assets: { before: AssetSnapshot; after: AssetSnapshot };
   settlement_preview?: SettlementPreview;
   expense_preview?: SharedExpensePreview;
+  topup_balances?: Array<{ user_id: string; member_name: string; before_cents: number; after_cents: number }>;
 }
 
 export interface AmendResult {
@@ -395,6 +417,7 @@ export interface AmendResult {
 
 /** Sent with every amend and reverse: the reason is shown in the ledger. */
 export interface CorrectionRequest {
+  expected_fingerprint?: string;
   reason: string;
   request_id: string;
 }
