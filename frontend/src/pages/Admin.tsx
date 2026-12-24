@@ -4,7 +4,7 @@ import { Users, Calendar, Check, X, Loader2, MapPin, Save, Building, Megaphone, 
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 import { announcementRequest, clearAnnouncementRequest } from '../services/announcement-request';
-import type { TimeFormat, User } from '../types';
+import type { TimeFormat, AdminMember } from '../types';
 import Avatar from '../components/ui/Avatar';
 import { displayName } from '../utils/members';
 
@@ -12,7 +12,7 @@ export default function Admin() {
   const { user } = useAuth();
   const announcementAttempt = useRef<ReturnType<typeof announcementRequest> | null>(null);
   const publishingAnnouncement = useRef(false);
-  const [joinRequests, setJoinRequests] = useState<User[]>([]);
+  const [joinRequests, setJoinRequests] = useState<AdminMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
 

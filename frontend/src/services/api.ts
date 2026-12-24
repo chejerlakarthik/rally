@@ -8,6 +8,8 @@ import type {
   SharedExpenseInput,
   SharedExpensePreview,
   User,
+  AdminMember,
+  PublicMember,
   Club,
   InviteMemberInput,
   InvitationPreview,
@@ -102,8 +104,8 @@ class ApiService {
     return response.data;
   }
 
-  async listMembers(): Promise<User[]> {
-    const response = await this.client.get<User[]>('/users');
+  async listMembers(): Promise<PublicMember[]> {
+    const response = await this.client.get<PublicMember[]>('/users');
     return response.data;
   }
 
@@ -158,18 +160,18 @@ class ApiService {
   }
 
   // Admin - Join Requests
-  async listJoinRequests(): Promise<User[]> {
-    const response = await this.client.get<User[]>('/admin/join-requests');
+  async listJoinRequests(): Promise<AdminMember[]> {
+    const response = await this.client.get<AdminMember[]>('/admin/join-requests');
     return response.data;
   }
 
-  async approveJoinRequest(userId: string): Promise<User> {
-    const response = await this.client.post<User>(`/admin/join-requests/${userId}/approve`);
+  async approveJoinRequest(userId: string): Promise<AdminMember> {
+    const response = await this.client.post<AdminMember>(`/admin/join-requests/${userId}/approve`);
     return response.data;
   }
 
-  async rejectJoinRequest(userId: string): Promise<User> {
-    const response = await this.client.post<User>(`/admin/join-requests/${userId}/reject`);
+  async rejectJoinRequest(userId: string): Promise<AdminMember> {
+    const response = await this.client.post<AdminMember>(`/admin/join-requests/${userId}/reject`);
     return response.data;
   }
 
@@ -178,13 +180,13 @@ class ApiService {
   // Note the two member lists: `listMembers` is the club's roll of approved
   // members, `adminListMembers` also carries the pending, rejected and removed
   // rows an admin acts on.
-  async adminListMembers(): Promise<User[]> {
-    const response = await this.client.get<User[]>('/admin/users');
+  async adminListMembers(): Promise<AdminMember[]> {
+    const response = await this.client.get<AdminMember[]>('/admin/users');
     return response.data;
   }
 
-  async inviteMember(input: InviteMemberInput): Promise<User> {
-    const response = await this.client.post<User>('/admin/users', input);
+  async inviteMember(input: InviteMemberInput): Promise<AdminMember> {
+    const response = await this.client.post<AdminMember>('/admin/users', input);
     return response.data;
   }
 
@@ -198,19 +200,19 @@ class ApiService {
     })).data;
   }
 
-  async updateMember(userId: string, input: UpdateMemberInput): Promise<User> {
-    const response = await this.client.put<User>(`/admin/users/${userId}`, input);
+  async updateMember(userId: string, input: UpdateMemberInput): Promise<AdminMember> {
+    const response = await this.client.put<AdminMember>(`/admin/users/${userId}`, input);
     return response.data;
   }
 
   /** Revokes access. Not a delete — `reinstateMember` undoes it. */
-  async removeMember(userId: string): Promise<User> {
-    const response = await this.client.delete<User>(`/admin/users/${userId}`);
+  async removeMember(userId: string): Promise<AdminMember> {
+    const response = await this.client.delete<AdminMember>(`/admin/users/${userId}`);
     return response.data;
   }
 
-  async reinstateMember(userId: string): Promise<User> {
-    const response = await this.client.post<User>(`/admin/users/${userId}/reinstate`);
+  async reinstateMember(userId: string): Promise<AdminMember> {
+    const response = await this.client.post<AdminMember>(`/admin/users/${userId}/reinstate`);
     return response.data;
   }
 

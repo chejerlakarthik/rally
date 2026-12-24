@@ -17,7 +17,7 @@ import {
   Search,
 } from 'lucide-react';
 import { api, type MemberPushStatus } from '../services/api';
-import type { InviteMemberInput, User, UserRole, PlayerBalance } from '../types';
+import type { InviteMemberInput, AdminMember, UserRole, PlayerBalance } from '../types';
 import { displayName, isPendingInvite } from '../utils/members';
 import Avatar from '../components/ui/Avatar';
 import Badge from '../components/ui/Badge';
@@ -47,7 +47,7 @@ const tabs: Array<{ id: Tab; label: string }> = [
 
 /** Which tab a row belongs to. Pending and rejected join requests belong to the
  *  dashboard's approval queue, not here, so they fall through to null. */
-function tabFor(user: User): Tab | null {
+function tabFor(user: AdminMember): Tab | null {
   if (user.membership_status === 'removed') return 'removed';
   if (user.membership_status !== 'approved') return null;
   return isPendingInvite(user) ? 'invited' : 'members';
@@ -66,7 +66,7 @@ export default function AdminMembers() {
   const { user } = useAuth();
   const [balances, setBalances] = useState<Record<string, PlayerBalance>>({});
 
-  const [members, setMembers] = useState<User[]>([]);
+  const [members, setMembers] = useState<AdminMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -105,7 +105,7 @@ export default function AdminMembers() {
   };
 
   /** Replaces one row in place, so an edit does not cost a full reload. */
-  const replaceMember = (updated: User) =>
+  const replaceMember = (updated: AdminMember) =>
     setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...updated, push_device_count: m.push_device_count } : m)));
 
   const counts = useMemo(() => {
@@ -154,7 +154,7 @@ export default function AdminMembers() {
     }
   };
 
-  const handleRemove = async (member: User) => {
+  const handleRemove = async (member: AdminMember) => {
     setBusyId(member.id);
     setRowError(null);
     setNotice(null);
@@ -168,7 +168,7 @@ export default function AdminMembers() {
     }
   };
 
-  const handleReinstate = async (member: User) => {
+  const handleReinstate = async (member: AdminMember) => {
     setBusyId(member.id);
     setRowError(null);
     setNotice(null);
@@ -442,7 +442,7 @@ export default function AdminMembers() {
   );
 }
 
-function PushStatusIcon({ member, status }: { member: User; status: MemberPushStatus | null | undefined }) {
+function PushStatusIcon({ member, status }: { member: AdminMember; status: MemberPushStatus | null | undefined }) {
   const count = status === null ? undefined : status?.devices.length ?? member.push_device_count;
   const known = count !== undefined;
   const label = !known ? 'Push status unavailable' : count > 0 ? `Push set up · ${count} ${count === 1 ? 'device' : 'devices'}` : 'No push devices';
@@ -462,7 +462,7 @@ function MemberRow({
   onReinstate,
   onInvitation,
 }: {
-  member: User;
+  member: AdminMember;
   isBusy: boolean;
   onEdit: () => void;
   onRemove: () => void;
@@ -531,9 +531,9 @@ function MemberEditor({
   onCancel,
   onSaved,
 }: {
-  member: User;
+  member: AdminMember;
   onCancel: () => void;
-  onSaved: (updated: User) => void;
+  onSaved: (updated: AdminMember) => void;
 }) {
   // An unclaimed invite is the only time the email is still ours to correct;
   // once Auth0 owns the identity, changing it here would not change how they

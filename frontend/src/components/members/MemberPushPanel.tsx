@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, type MemberPushStatus } from '../../services/api';
-import type { User } from '../../types';
+import type { AdminMember } from '../../types';
 import { displayName } from '../../utils/members';
 
 function registrationDate(value: string) {
@@ -9,7 +9,7 @@ function registrationDate(value: string) {
   }).format(new Date(value));
 }
 
-export default function MemberPushPanel({ member, onStatus }: { member: User; onStatus?: (status: MemberPushStatus | null) => void }) {
+export default function MemberPushPanel({ member, onStatus }: { member: AdminMember; onStatus?: (status: MemberPushStatus | null) => void }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<MemberPushStatus | null>(null);
   const [loading, setLoading] = useState(false);

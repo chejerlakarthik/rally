@@ -6,6 +6,10 @@ describe('displayName', () => {
     expect(displayName({ name: 'Priya Raman', nickname: 'Pri' })).toBe('Pri');
   });
 
+  it("uses the server's display name when it sends one", () => {
+    expect(displayName({ name: 'Priya Raman', nickname: '', display_name: 'Member' })).toBe('Member');
+  });
+
   it('falls back to the first name, which is what people are called courtside', () => {
     expect(displayName({ name: 'Priya Raman', nickname: '' })).toBe('Priya');
   });
@@ -41,11 +45,11 @@ describe('firstName', () => {
 });
 
 describe('isPendingInvite', () => {
-  it('recognises the placeholder subject an invite carries', () => {
-    expect(isPendingInvite({ auth0_id: 'invite:6f1c9e2a-0000-4000-8000-000000000000' })).toBe(true);
+  it('recognises a member who has not signed in yet', () => {
+    expect(isPendingInvite({ has_signed_in: false })).toBe(true);
   });
 
-  it('does not mistake a real Auth0 subject for one', () => {
-    expect(isPendingInvite({ auth0_id: 'google-oauth2|110358' })).toBe(false);
+  it('does not mistake a signed-in member for one', () => {
+    expect(isPendingInvite({ has_signed_in: true })).toBe(false);
   });
 });

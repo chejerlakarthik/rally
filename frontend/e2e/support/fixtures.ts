@@ -1,16 +1,20 @@
 import { test as base, expect, type Route } from '@playwright/test';
-import type { Club, Session, SessionWithSummary, User } from '../../src/types';
+import type { AdminMember, Club, PublicMember, Session, SessionWithSummary, User } from '../../src/types';
 
 export const NOW = '2026-10-07T01:00:00Z';
 export const member: User = {
-  id: 'member-1', auth0_id: 'auth0:browser-test', name: 'Alex Test', nickname: 'Alex',
+  id: 'member-1', has_signed_in: true, name: 'Alex Test', nickname: 'Alex', display_name: 'Alex',
   email: 'alex@example.invalid', phone_number: '', profile_picture: '', role: 'player',
   is_player: true, membership_status: 'approved', created_at: NOW, updated_at: NOW,
 };
-export const members = [member, ...['Blair', 'Casey', 'Drew'].map((name, index) => ({
-  ...member, id: `member-${index + 2}`, name: `${name} Test`, nickname: name,
-  auth0_id: `auth0:test-${index}`, email: `${name.toLowerCase()}@example.invalid`,
+/** The roll as admin member management returns it, contact data included. */
+export const members: AdminMember[] = [member, ...['Blair', 'Casey', 'Drew'].map((name, index) => ({
+  ...member, id: `member-${index + 2}`, name: `${name} Test`, nickname: name, display_name: name,
+  email: `${name.toLowerCase()}@example.invalid`,
 }))];
+/** The same people as other members see them: no contact data. */
+export const publicMembers: PublicMember[] = members.map(({ id, name, nickname, display_name, profile_picture }) =>
+  ({ id, name, nickname, display_name, profile_picture }));
 export const club: Club = {
   id: 'club-1', name: 'Rally Test Club', venue_name: 'Test Sports Hall',
   venue_address: '10 Test Street', time_format: '24h', created_at: NOW, updated_at: NOW,
@@ -66,7 +70,7 @@ export const test = base.extend<Fixtures>({
       'GET /api/club': club,
       'POST /api/auth/callback': { user, is_new_user: false },
       'GET /api/users/me': user,
-      'GET /api/users': members,
+      'GET /api/users': publicMembers,
       'GET /api/assistant/status': { enabled: false },
       'GET /api/users/me/notifications': preferences,
       'GET /api/users/me/push-devices': [],

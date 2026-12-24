@@ -240,10 +240,10 @@ it.each(['in', 'maybe', 'out', 'waitlisted'] as const)('identifies the current %
 describe('admin player RSVPs', () => {
   beforeEach(() => {
     vi.mocked(useAuth).mockReturnValue({ user: { id: ME, role: 'admin' } } as unknown as ReturnType<typeof useAuth>);
+    // The roster endpoint returns approved members only, in the public shape.
     vi.mocked(api.listMembers).mockResolvedValue([
-      { id: 'player-1', name: 'Alice Smith', nickname: 'Ace', membership_status: 'approved' },
-      { id: 'pending-1', name: 'Pending Person', membership_status: 'pending' },
-    ] as never);
+      { id: 'player-1', name: 'Alice Smith', nickname: 'Ace', display_name: 'Ace', profile_picture: '' },
+    ]);
     vi.mocked(api.adminAddRSVP).mockResolvedValue({} as never);
   });
 
@@ -252,7 +252,6 @@ describe('admin player RSVPs', () => {
     loads(session);
     renderPage();
     await userEvent.selectOptions(await screen.findByLabelText('Player'), 'player-1');
-    expect(screen.queryByRole('option', { name: 'Pending' })).not.toBeInTheDocument();
     loads({ ...session, rsvps: [makeRSVP({ user_id: 'player-1' })] }, makeSummary({ total_in: 1, spots_left: 9 }));
     await userEvent.click(screen.getByRole('button', { name: 'Save player RSVP' }));
     expect(await screen.findByText("Ace's RSVP saved as In.")).toBeInTheDocument();
