@@ -497,7 +497,8 @@ func TestReverseSettlementThroughTheCorrector(t *testing.T) {
 
 func TestReversalsAreDatedAtTheOriginal(t *testing.T) {
 	ls, admin, account := newLedger(t)
-	occurred := utils.NowInSydney().AddDate(0, 0, -20)
+	// Postgres keeps microseconds, so compare at the precision it stores.
+	occurred := utils.NowInSydney().AddDate(0, 0, -20).Truncate(time.Microsecond)
 	bank := clubAccount(t, ls, models.AccountKindBank)
 	original, err := ls.Post(PostInput{Kind: models.TxnPlayerTopup, OccurredAt: occurred, CreatedBy: admin.ID, Description: "transfer",
 		Movements: []Movement{{AccountID: bank, AmountCents: 5000}, {AccountID: account, AmountCents: 5000}}})
