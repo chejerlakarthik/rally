@@ -146,7 +146,9 @@ simultaneous settle attempts produce exactly one settlement.
 4. `middleware.RequireAdmin()` — checks `role = admin`
 
 `middleware.NoStore` runs before all of these, first on the engine. It sets
-`Cache-Control: no-store` on every response, including aborts, panics and unknown paths.
+`Cache-Control: no-store` on every response a handler or middleware writes, including aborts,
+panics and unknown paths. Gin's own trailing-slash redirect (a 301 with only a `Location`
+header) is sent before middleware runs and does not carry it.
 A route that may be cached must replace the header itself and be listed in
 `cacheableAPIRoutes` (`no_store_route_table_test.go`).
 

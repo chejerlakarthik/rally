@@ -13,10 +13,26 @@ const APP_SHELL_CACHE_PREFIX = 'workbox-precache';
 
 // Every other cache goes, whatever its name, so a response cache added later is
 // purged without a change here. `api-cache` from the old worker is one of them.
-async function purgeResponseCaches(): Promise<void> {
-  if (typeof caches === 'undefined') return;
+async function deleteResponseCaches(): Promise<void> {
   const names = await caches.keys();
   await Promise.all(names.filter((name) => !name.startsWith(APP_SHELL_CACHE_PREFIX)).map((name) => caches.delete(name)));
+}
+
+// Sign-in and logout both wait for the purge, so it must end. A Cache Storage
+// call that never settles is treated as a failed purge after this long.
+const PURGE_TIMEOUT_MS = 3000;
+
+async function purgeResponseCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Cache Storage did not answer in time')), PURGE_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([deleteResponseCaches(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function readOwner(): string | null {
@@ -40,7 +56,8 @@ function writeOwner(sub: string | null): void {
  * the API: the theme (`rally-theme`), this browser's push identity
  * (`rally:push-installation:v2`, which the next sign-in needs to retire the
  * previous member's device on the server), the per-member push prompt
- * dismissal time, and a pending announcement's retry ID in sessionStorage.
+ * dismissal time, and a pending announcement in sessionStorage (its unsent text
+ * and retry ID, kept so a retry cannot publish twice; it ends with the tab).
  */
 export async function clearMemberData(): Promise<void> {
   writeOwner(null);

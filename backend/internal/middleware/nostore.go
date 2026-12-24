@@ -10,6 +10,8 @@ import "github.com/gin-gonic/gin"
 // before the rest of the chain runs, so it is also on responses written by
 // an aborting auth check, by panic recovery, by CORS, and for unknown paths,
 // which no group middleware sees. A new route is covered without any change.
+// The one exception is gin's trailing-slash redirect: the router sends that
+// 301 before any middleware runs. It has a Location header and no body.
 //
 // no-store alone is enough: no cache may reuse the reply, so Vary:
 // Authorization adds nothing, and Pragma only matters to HTTP/1.0 caches.

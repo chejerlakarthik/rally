@@ -84,4 +84,26 @@ describe('member data on this device', () => {
     await claimDeviceForMember('google-oauth2|a');
     expect(localStorage.getItem(OWNER_KEY)).toBe('google-oauth2|a');
   });
+
+  it('does not wait forever when Cache Storage never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('caches', { keys: () => new Promise<string[]>(() => {}), delete: vi.fn() });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      localStorage.setItem(OWNER_KEY, 'google-oauth2|a');
+
+      const loggedOut = clearMemberData();
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(loggedOut).resolves.toBeUndefined();
+      expect(localStorage.getItem(OWNER_KEY)).toBeNull();
+
+      const claimed = claimDeviceForMember('google-oauth2|b');
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(claimed).resolves.toBeUndefined();
+      // The purge did not finish, so no owner is recorded and the next sign-in tries again.
+      expect(localStorage.getItem(OWNER_KEY)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
