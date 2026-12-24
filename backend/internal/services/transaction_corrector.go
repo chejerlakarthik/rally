@@ -55,6 +55,9 @@ const (
 	// CodeRemovedMemberChanged refuses an amend that would leave a removed
 	// member with a balance, which the removal rule forbids.
 	CodeRemovedMemberChanged LedgerErrorCode = "removed_member_changed"
+	// CodeFixedFieldChanged refuses a settlement amend that changes base hours
+	// or shuttles per hour, which come from the recorded settlement (spec 018 §2).
+	CodeFixedFieldChanged LedgerErrorCode = "fixed_field_changed"
 
 	maxCorrectionReason = 1000
 )
@@ -77,6 +80,10 @@ func errNoChange() *LedgerError {
 
 func errStalePreview() *LedgerError {
 	return newLedgerError(CodeStalePreview, 409, "The figures changed after the preview. Review the new preview before you save.")
+}
+
+func errFixedFieldChanged(field string) *LedgerError {
+	return newLedgerError(CodeFixedFieldChanged, 422, field+" comes from the recorded settlement and cannot be amended.")
 }
 
 func errRemovedMemberChanged(name string) *LedgerError {

@@ -3,7 +3,9 @@ package services
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/models"
@@ -41,6 +43,22 @@ func settlementSeedInput(s *models.Settlement) SettlementAmendInput {
 		BaseHours: &base, BaseRateCents: &baseRate, ExtraHours: &extra, ExtraRateCents: &extraRate,
 		ShuttlesPerHour: &perHourShuttles, Lines: lines,
 	}
+}
+
+// rejectFixedSettlementFields refuses a request that changes base hours or
+// shuttles per hour. Both come from the recorded settlement: the form shows them
+// but does not edit them, and an API caller may send them only unchanged.
+func rejectFixedSettlementFields(in, seed SettlementAmendInput) error {
+	differs := func(sent, recorded *float64) bool {
+		return sent != nil && recorded != nil && models.HourHundredths(*sent) != models.HourHundredths(*recorded)
+	}
+	if differs(in.BaseHours, seed.BaseHours) {
+		return errFixedFieldChanged("Base hours")
+	}
+	if differs(in.ShuttlesPerHour, seed.ShuttlesPerHour) {
+		return errFixedFieldChanged("Shuttles per hour")
+	}
+	return nil
 }
 
 // fillSettlementInput takes anything the request left out from the version
@@ -185,6 +203,26 @@ func normalizeSettlementInput(in SettlementAmendInput) normalizedSettlementInput
 	for _, line := range in.Lines {
 		out.Lines = append(out.Lines, normalizedLine{UserID: line.UserID, GuestName: line.GuestName, Comped: line.Comped, Slots: lineSlots(line, baseSlots, extraSlots)})
 	}
+	// The amounts do not depend on line order, so neither does "no change".
+	slices.SortFunc(out.Lines, func(a, b normalizedLine) int {
+		if c := strings.Compare(a.UserID.String(), b.UserID.String()); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.GuestName, b.GuestName); c != 0 {
+			return c
+		}
+		if c := strings.Compare(fmt.Sprint(a.Slots), fmt.Sprint(b.Slots)); c != 0 {
+			return c
+		}
+		switch {
+		case a.Comped == b.Comped:
+			return 0
+		case a.Comped:
+			return 1
+		default:
+			return -1
+		}
+	})
 	return out
 }
 
@@ -308,6 +346,9 @@ func (c *TransactionCorrector) amendSettlementWithin(tx *gorm.DB, transactionID 
 	}
 
 	seed := settlementSeedInput(&settlement)
+	if err := rejectFixedSettlementFields(in, seed); err != nil {
+		return nil, err
+	}
 	filled := keepBandRules(fillSettlementInput(in, seed), seed.PerHour)
 	normalized := normalizeSettlementInput(filled)
 	if sameJSON(normalized, normalizeSettlementInput(seed)) {

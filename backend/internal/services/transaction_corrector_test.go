@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +92,8 @@ func newAmendFixture(t *testing.T) *amendFixture {
 	return &amendFixture{settlementFixture: f, corrector: NewTransactionCorrector(f.ledger), notifier: notifier, players: players, original: settlement}
 }
 
-func ptrInt64(v int64) *int64 { return &v }
+func ptrInt64(v int64) *int64       { return &v }
+func ptrFloat64(v float64) *float64 { return &v }
 
 func (f *amendFixture) balance(t *testing.T, user models.User) int64 {
 	t.Helper()
@@ -291,8 +293,11 @@ func TestAmendSettlementAddsAndRemovesMembers(t *testing.T) {
 		t.Fatalf("removed member's ledger lacks the amended chain: %+v", game)
 	}
 	for _, share := range game.Shares {
-		if *share.UserID == f.players[2].ID && share.ChargeCents != 0 {
-			t.Fatalf("removed member share = %d, want 0", share.ChargeCents)
+		if *share.UserID == f.players[2].ID && (share.ChargeCents != 0 || !share.Former) {
+			t.Fatalf("removed member share = %+v, want $0 and former", share)
+		}
+		if *share.UserID != f.players[2].ID && share.Former {
+			t.Fatalf("a member on the current version is marked former: %+v", share)
 		}
 	}
 	found := false
@@ -330,6 +335,23 @@ func TestAmendSettlementRefusals(t *testing.T) {
 
 	_, err := f.corrector.Preview(f.original.TransactionID, AmendRequest{Settlement: &in}, &f.admin)
 	wantLedgerCode(t, err, CodeNoChange)
+
+	// The same lines in another order are still no change.
+	reordered := in
+	reordered.Lines = append([]LineInput(nil), in.Lines...)
+	slices.Reverse(reordered.Lines)
+	_, err = f.corrector.Preview(f.original.TransactionID, AmendRequest{Settlement: &reordered}, &f.admin)
+	wantLedgerCode(t, err, CodeNoChange)
+
+	// Base hours and shuttles per hour come from the recorded settlement.
+	changedBase := in
+	changedBase.BaseHours = ptrFloat64(*in.BaseHours + 1)
+	_, err = f.corrector.Preview(f.original.TransactionID, AmendRequest{Settlement: &changedBase}, &f.admin)
+	wantLedgerCode(t, err, CodeFixedFieldChanged)
+	changedShuttles := in
+	changedShuttles.ShuttlesPerHour = ptrFloat64(*in.ShuttlesPerHour + 1)
+	_, err = f.corrector.Preview(f.original.TransactionID, AmendRequest{Settlement: &changedShuttles}, &f.admin)
+	wantLedgerCode(t, err, CodeFixedFieldChanged)
 
 	in.ExtraRateCents = ptrInt64(2900)
 	preview, err := f.corrector.Preview(f.original.TransactionID, AmendRequest{Settlement: &in}, &f.admin)

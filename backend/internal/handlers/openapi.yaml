@@ -1843,7 +1843,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
         "422":
-          description: not_correctable, no_change, removed_member_changed, or a settlement or shared expense validation code.
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -1880,7 +1880,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
         "422":
-          description: not_correctable, no_change, removed_member_changed, or a settlement or shared expense validation code.
+          description: not_correctable, no_change, removed_member_changed, fixed_field_changed, or a settlement or shared expense validation code.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -3828,6 +3828,7 @@ components:
             - no_change
             - stale_preview
             - removed_member_changed
+            - fixed_field_changed
             - request_conflict
         message:
           type: string
@@ -3929,6 +3930,7 @@ components:
               paid_cents: { type: integer, format: int64, description: Paid on behalf of the group }
               amount_cents: { type: integer, format: int64, description: Net account movement for the game }
               balance_after_cents: { type: integer, format: int64, description: Account balance at the game's last posting }
+              former: { type: boolean, description: "Only on an earlier version of the chain: an amend removed this member, so the share is $0." }
               guest_names:
                 type: array
                 items: { type: string }

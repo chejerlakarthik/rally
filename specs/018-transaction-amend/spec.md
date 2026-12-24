@@ -89,7 +89,8 @@ The amend form is the advanced settlement form in amend mode. It opens with the 
 recorded values, never current club defaults. The admin can change the base and extra-hour court
 rates, the extra hours, the actual shuttle count and each charge line (member, guest charged to them,
 hours played, comped). Base hours and shuttles per hour come from the recorded settlement and are
-shown but not edited, as in the normal settlement form. The form previews on every change, asks for the reason, and shows each
+shown but not edited, as in the normal settlement form; a request that changes either is refused with
+`fixed_field_changed`. "No change" compares the lines in any order. The form previews on every change, asks for the reason, and shows each
 member's old charge, new charge and difference, plus court credit and shuttle stock before and after.
 Negative results are shown clearly.
 
@@ -196,7 +197,8 @@ All routes are on the `/api/admin` group.
 Errors use the existing `{ code, message }` shape: `reason_required`, `not_current` (already reversed or
 amended), `not_correctable` (kind has no handler, or a reversal), `no_change`, `stale_preview`,
 `request_conflict`, `removed_member_changed` (422: the amend changes a removed member's amount;
-reinstate them first), plus the existing settlement and shared expense validation codes.
+reinstate them first), `fixed_field_changed` (422: a settlement amend changes base hours or shuttles per
+hour), plus the existing settlement and shared expense validation codes.
 
 Ledger activity (`GET /api/accounts/activity`) gains, additively:
 

@@ -98,8 +98,11 @@ type LedgerGameShare struct {
 	PaidCents         int64      `json:"paid_cents"`
 	AmountCents       int64      `json:"amount_cents"`
 	BalanceAfterCents int64      `json:"balance_after_cents"`
-	GuestNames        []string   `json:"guest_names,omitempty"`
-	accountID         uuid.UUID
+	// Former marks a member who was only on an earlier version of the chain:
+	// an amend removed them, so they are listed with $0 but did not play.
+	Former     bool     `json:"former,omitempty"`
+	GuestNames []string `json:"guest_names,omitempty"`
+	accountID  uuid.UUID
 }
 
 type ledgerOrder struct {
@@ -355,8 +358,13 @@ func readLedgerActivities(tx *gorm.DB) ([]LedgerActivityView, error) {
 			for _, v := range chain.versions {
 				if other := settlementByTxn[v.ID]; other != nil && v.ID != display.ID {
 					for _, line := range other.Lines {
-						if _, err := addShare(line.UserID); err != nil {
+						_, present := g.shares[line.UserID]
+						share, err := addShare(line.UserID)
+						if err != nil {
 							return nil, err
+						}
+						if !present {
+							share.Former = true
 						}
 					}
 				}
