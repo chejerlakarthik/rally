@@ -7,7 +7,6 @@ import (
 	"firebase.google.com/go/v4/messaging"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -311,56 +310,40 @@ func TestSendTestPushRequiresADeviceRegardlessOfOldFlags(t *testing.T) {
 	}
 }
 
-func TestDisabledDeliveryAllowlistTargetsOnlyTheConfiguredEmail(t *testing.T) {
+func TestDisabledDeliveryKeepsHistoryAndSuppressesAllRecipients(t *testing.T) {
 	requireDB(t)
 	admin := newUser(t, "previewadmin")
 	other := newUser(t, "previewmember")
-	var sentTokens []string
 	ns := &NotificationService{
-		disabled: true, disabledAllowEmail: strings.ToUpper(admin.Email), fcmEnabled: true, frontendURL: "*",
-		fcmClient: stubPushClient(func(_ context.Context, msg *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
-			sentTokens = append(sentTokens, msg.Tokens...)
-			if msg.Webpush.FCMOptions != nil {
-				t.Fatalf("invalid preview frontend URL was sent to FCM: %+v", msg.Webpush.FCMOptions)
-			}
-			return &messaging.BatchResponse{SuccessCount: len(msg.Tokens), Responses: []*messaging.SendResponse{{Success: true}}}, nil
+		disabled: true, fcmEnabled: true,
+		fcmClient: stubPushClient(func(_ context.Context, _ *messaging.MulticastMessage) (*messaging.BatchResponse, error) {
+			t.Fatal("paused automatic delivery reached FCM")
+			return nil, nil
 		}),
 	}
-	if err := ns.RegisterPushToken(admin.ID, "admin-token", "Admin browser"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ns.RegisterPushToken(other.ID, "other-token", "Other browser"); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.DB.Model(&models.Club{}).Where("true").Update("notifications_paused", true).Error; err != nil {
-		t.Fatal(err)
-	}
-
 	for _, user := range []models.User{admin, other} {
-		if err := ns.SendNotification(context.Background(), user.ID, models.NotificationAdminAnnouncement, "Preview", "Selective", nil); err != nil {
+		if err := ns.RegisterPushToken(user.ID, user.Auth0ID, "Preview browser"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ns.SendNotification(context.Background(), user.ID, models.NotificationAdminAnnouncement, "Preview", "Paused", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := ns.ProcessNotificationWork(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if len(sentTokens) != 1 || sentTokens[0] != "admin-token" {
-		t.Fatalf("disabled allowlist delivered to the wrong devices: %v", sentTokens)
-	}
-	var notices []models.Notification
-	if err := database.DB.Find(&notices).Error; err != nil {
+
+	var historyCount, suppressedCount int64
+	if err := database.DB.Model(&models.Notification{}).Where("push_sent = ?", false).Count(&historyCount).Error; err != nil {
 		t.Fatal(err)
 	}
-	var adminNotice, otherNotice *models.Notification
-	for i := range notices {
-		if notices[i].UserID == admin.ID {
-			adminNotice = &notices[i]
-		} else if notices[i].UserID == other.ID {
-			otherNotice = &notices[i]
-		}
+	if err := database.DB.Model(&models.NotificationOutbox{}).
+		Where("state = ? AND last_error_code = ?", models.DeliverySuppressed, "deployment_paused").
+		Count(&suppressedCount).Error; err != nil {
+		t.Fatal(err)
 	}
-	if len(notices) != 2 || adminNotice == nil || !adminNotice.PushSent || otherNotice == nil || otherNotice.PushSent {
-		t.Fatalf("wrong selective notification history: %+v", notices)
+	if historyCount != 2 || suppressedCount != 2 {
+		t.Fatalf("expected two historical and suppressed notifications, got history=%d suppressed=%d", historyCount, suppressedCount)
 	}
 }
 

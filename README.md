@@ -17,7 +17,6 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://typescriptlang.org)
 [![Tailwind](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
-[![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
 ---
 
@@ -37,10 +36,10 @@ schedule game days, track RSVPs, and send notifications, all from one place.
 | 🔐 | **Auth & Approval** | Google OAuth via Auth0 with admin approval workflow for new members |
 | 📅 | **Session Scheduling** | Create one-off or recurring game days with court-based player limits |
 | ✋ | **Smart RSVPs** | Configurable deadlines in hours, per-session edits, admin overrides |
-| ⏳ | **Waitlist** | Once a session is full, further RSVPs queue up and are auto-promoted (with a notification) when a spot frees |
+| ⏳ | **Waitlist** | Once a session is full, further RSVPs queue up and are auto-promoted when a spot frees |
 | 🏟️ | **Court Calculator** | Auto max players: 1 court → 6, 2 courts → 10, 3 courts → 16 |
-| 🔔 | **Push & Email** | FCM push notifications + SendGrid emails for reminders & announcements |
-| 📱 | **PWA Ready** | Installable progressive web app with offline support |
+| 🔔 | **Notifications** | FCM push for member alerts and SendGrid email for explicit invitations |
+| 📱 | **PWA Ready** | Installable progressive web app with an offline app shell |
 | 🛡️ | **Role-Based Access** | Admin and Player roles with layered middleware |
 | 🕐 | **Sydney Timezone** | All scheduling uses `Australia/Sydney` — no timezone confusion |
 
@@ -70,8 +69,8 @@ schedule game days, track RSVPs, and send notifications, all from one place.
 - **Framework:** [Gin](https://gin-gonic.com) — high-performance HTTP router
 - **ORM:** [GORM](https://gorm.io) — with PostgreSQL driver
 - **Auth:** Auth0 JWT with JWKS (cached 1h)
-- **Scheduling:** [robfig/cron](https://github.com/robfig/cron) — session reminders at 24h, 12h, and 6h before deadline
-- **Notifications:** Firebase Cloud Messaging + SendGrid (both optional)
+- **Scheduling:** Cloud Scheduler invokes the private notification worker, which queues eligible RSVP reminders at 96 and 60 elapsed hours before sessions.
+- **Notifications:** Firebase Cloud Messaging via a private worker, plus SendGrid for explicit invitations
 - **Patterns:** Handler → Service → DB (no dependency injection, global `database.DB`)
 
 </details>
@@ -96,7 +95,7 @@ schedule game days, track RSVPs, and send notifications, all from one place.
 ### Prerequisites
 
 - [Go 1.22+](https://go.dev/dl/)
-- [Node.js 18+](https://nodejs.org)
+- [Node.js 22.22.2 or later in the 22.x line](https://nodejs.org)
 - [Docker](https://docker.com) (for local database)
 - [Auth0 account](https://auth0.com) with Google OAuth configured
 
@@ -131,7 +130,7 @@ go run cmd/server/main.go   # → http://localhost:8080
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev                 # → http://localhost:5173
 ```
 
@@ -167,12 +166,13 @@ safe to run with packages in parallel.
 
 ## ✅ CI and merge gates
 
-Every pull request runs `.github/workflows/ci.yml`, which produces three checks:
+Every pull request runs `.github/workflows/ci.yml`, with these jobs:
 
 | Check | What it does |
 |---|---|
 | `Backend Tests & Coverage` | `go test -race` against a PostgreSQL service container, then enforces a coverage floor |
 | `Frontend Tests & Coverage` | lint, build, and Vitest with coverage thresholds |
+| `Browser Tests (desktop and mobile)` | Playwright with isolated API fixtures |
 | `Aggregate Coverage & Decorate PR` | posts a sticky coverage comment and fails if either suite failed |
 
 It runs on every pull request with no paths filter. Anything required by branch
@@ -180,18 +180,11 @@ protection has to, since a path-filtered workflow creates no check runs on a PR
 that misses its paths, and a required check that never reports leaves the PR
 pending forever rather than failing it.
 
-**Coverage floors** are a ratchet, not a target — they sit just under where the
-suites currently are so coverage cannot slide back unnoticed. Raise them as
-coverage rises; lowering one should come with a reason.
-
-| | Floor | Where it lives |
-|---|---|---|
-| Backend (Go, statements) | 54% | `MIN_COVERAGE` in `.github/workflows/ci.yml` |
-| Frontend (Vitest) | 55% statements / 52% branches / 52% functions / 56% lines | `test.coverage.thresholds` in `frontend/vite.config.ts` |
-
-Frontend coverage is measured with `all: true`, so every file under `src/`
-counts whether or not a test imports it. Without that, the percentage only
-describes the files the tests happened to reach.
+The workflow enforces the Go statement coverage floor. The frontend coverage
+configuration sets the Vitest statement, branch, function, and line floors and
+uses `include` to count source files that no test imports. See the
+[CI workflow](.github/workflows/ci.yml) and [frontend test config](frontend/vite.config.ts)
+for the current values.
 
 ### Enabling branch protection and auto-merge
 
@@ -245,79 +238,21 @@ gh pr merge <number> --squash --auto
 
 ## 📡 API Reference
 
-All endpoints are prefixed with `/api`. Authentication uses Bearer JWT tokens.
-
-<details>
-<summary><b>Public</b></summary>
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/api/club` | Get club info |
-
-</details>
-
-<details>
-<summary><b>Authenticated</b> — requires valid JWT</summary>
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/auth/callback` | Sync user on login |
-| `GET` | `/api/users/me` | Get current user profile |
-| `PUT` | `/api/users/me` | Update profile |
-
-</details>
-
-<details>
-<summary><b>Approved Members</b> — requires <code>membership_status = approved</code></summary>
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/api/users` | List all members |
-| `GET` | `/api/sessions` | List sessions |
-| `GET` | `/api/sessions/:id` | Get session details |
-| `POST` | `/api/sessions/:id/rsvp` | Submit RSVP |
-| `PUT` | `/api/sessions/:id/rsvp` | Update RSVP |
-| `DELETE` | `/api/sessions/:id/rsvp` | Remove RSVP |
-
-</details>
-
-<details>
-<summary><b>Admin</b> — requires <code>role = admin</code></summary>
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/api/admin/join-requests` | List pending join requests |
-| `POST` | `/api/admin/join-requests/:id/approve` | Approve member |
-| `POST` | `/api/admin/join-requests/:id/reject` | Reject member |
-| `POST` | `/api/admin/sessions` | Create session |
-| `PUT` | `/api/admin/sessions/:id` | Update session |
-| `DELETE` | `/api/admin/sessions/:id` | Delete session |
-| `POST` | `/api/admin/sessions/:id/rsvp/:userId` | Admin add RSVP |
-
-</details>
+The API serves interactive [OpenAPI documentation](https://rally-club-api-ef7go5yk7q-ts.a.run.app/api/openapi).
+For local development, open `/api/openapi` on the backend. The
+[published specification](backend/internal/handlers/openapi.yaml) lists authentication
+requirements and response contracts.
 
 ---
 
 ## 🏸 RSVP Rules
 
-```
-┌─ Session Created ─────────────────────────────────────┐
-│                                                       │
-│  Players can freely RSVP IN or OUT                    │
-│                                                       │
-├─ 3 Days Before Session (23:59 AEST) ── DEADLINE ──────┤
-│                                                       │
-│  ❌  Players IN cannot switch to OUT                  │
-│  ✅  Players OUT can still RSVP IN (marked as late)   │
-│  👑  Admins can override any RSVP                     │
-│                                                       │
-├─ Session Day ─────────────────────────────────────────┤
-│                                                       │
-│  Capacity exceeded → first-come-first-served          │
-│  Admin decides overflow situations manually            │
-│                                                       │
-└───────────────────────────────────────────────────────┘
-```
+- The club default closes RSVPs 50 elapsed hours before a session starts. Admins can set a
+  per-session deadline, which is displayed in Sydney time.
+- After the deadline, confirmed players need an admin to release their spot. Eligible late
+  joins are marked as late.
+- When a full session gets another IN response, the member joins the waitlist. A freed spot
+  goes to the longest-waiting eligible member. Admins can override capacity.
 
 ---
 
@@ -396,7 +331,7 @@ rally/
 │   └── src/
 │       ├── components/              # Reusable UI components
 │       ├── context/                 # AuthContext (user state)
-│       ├── hooks/                   # useApi, useApiMutation
+│       ├── hooks/                   # Component request and timing hooks
 │       ├── pages/                   # Route-level pages
 │       ├── services/                # Axios API client
 │       └── types/                   # TypeScript interfaces
@@ -405,16 +340,6 @@ rally/
 ├── docker-compose.yml              # Local PostgreSQL
 └── DEPLOY.md                       # Deployment guide
 ```
-
----
-
-## 📄 License
-
-| Service  | Platform         | URL                                                  |
-|----------|------------------|------------------------------------------------------|
-| Frontend | Firebase Hosting | https://rally-club-app.web.app                       |
-| Backend  | Cloud Run        | https://rally-club-api-ef7go5yk7q-ts.a.run.app      |
-| Database | Neon PostgreSQL  | -                                                    |
 
 ---
 

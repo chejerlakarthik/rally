@@ -375,18 +375,6 @@ func (s *RSVPService) GetRSVPSummary(sessionID uuid.UUID) (*RSVPSummary, error) 
 	}, nil
 }
 
-// GetConfirmedPlayers returns players who have RSVP'd IN, ordered by timestamp
-func (s *RSVPService) GetConfirmedPlayers(sessionID uuid.UUID) ([]models.RSVP, error) {
-	var rsvps []models.RSVP
-	if err := database.DB.Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
-		Preload("User").
-		Order(waitlistOrder).
-		Find(&rsvps).Error; err != nil {
-		return nil, err
-	}
-	return rsvps, nil
-}
-
 // AssignWaitlistPositions numbers the waitlisted entries in a slice that is already
 // ordered by rsvp_timestamp ascending.
 func AssignWaitlistPositions(rsvps []models.RSVP) {

@@ -1,5 +1,9 @@
 # Implementation execution record
 
+Historical rollout record. Releases R1–R6 now appear on main. See [tasks.md](tasks.md)
+for current status and [DEPLOY.md](../../DEPLOY.md#private-notification-worker) for
+operational readiness.
+
 Owner request on 2026-10-13 supersedes the earlier R1-only handoff: implement all six releases of issue81 with subagents and separate worktrees, one PR per release in one gh stack; review every release and address all P1/P2 findings before pushing implementation; CI must pass on all PRs. Use GPT 6 Luna for routine test/CI work. No merge to main is requested.
 
 The requirements checklist has one open technical-readiness item. The owner explicitly requested commencement after the review and subsequent product decisions. Resolve each affected release's contracts before its implementation and preserve the checklist's honest status; no blanket completion claim.

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import AdminExpense from './AdminExpense';
 import { api } from '../services/api';
-import { expenseFixture } from '../components/assistant/fixtures';
+import { expenseFixture } from '../test/expense-fixture';
 import type { ExpenseInput } from '../types';
 
 vi.mock('../services/api', () => ({ api: { getSession: vi.fn(), listBalances: vi.fn(), previewExpense: vi.fn(), confirmExpense: vi.fn(), cancelUnplayedSession: vi.fn() } }));
