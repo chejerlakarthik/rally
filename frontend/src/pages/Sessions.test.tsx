@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Sessions from './Sessions';
@@ -34,6 +34,9 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     ...overrides,
   };
 }
+
+// Long enough for a request loop to show itself as extra calls.
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 
 function renderPage() {
   return render(
@@ -79,16 +82,23 @@ describe('Sessions page', () => {
     expect(await screen.findByText('No upcoming sessions scheduled')).toBeInTheDocument();
   });
 
-  it('stops loading even when the request fails', async () => {
-    // A failed load must not leave the spinner up forever.
-    vi.mocked(api.listSessions).mockRejectedValue(new Error('network down'));
+  it('shows a failure with Retry, not the empty state, when upcoming sessions cannot load', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessions).mockRejectedValueOnce(new Error('network down'));
+    vi.mocked(api.listSessions).mockResolvedValue([makeSession({ title: 'Sunday Social' })]);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     renderPage();
 
-    await waitFor(() =>
-      expect(screen.getByText('No upcoming sessions scheduled')).toBeInTheDocument()
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load upcoming sessions.');
+    expect(screen.queryByText('No upcoming sessions scheduled')).not.toBeInTheDocument();
+    expect(api.listSessions).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Sunday Social')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.listSessions).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -175,5 +185,44 @@ describe('Sessions history tab', () => {
 
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Upcoming' })).toBeInTheDocument());
     expect(api.listSessionHistory).not.toHaveBeenCalled();
+  });
+
+  it('reads an empty history once and keeps a stable empty state', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessions).mockResolvedValue([]);
+
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'History' }));
+
+    expect(await screen.findByText('No sessions have been played yet')).toBeInTheDocument();
+    await settle();
+    expect(screen.getByText('No sessions have been played yet')).toBeInTheDocument();
+    expect(api.listSessionHistory).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('tab', { name: 'Upcoming' }));
+    await user.click(screen.getByRole('tab', { name: 'History' }));
+    await settle();
+    expect(api.listSessionHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a failed history once and reads again only when the member retries', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessions).mockResolvedValue([]);
+    vi.mocked(api.listSessionHistory).mockRejectedValueOnce(new Error('network down'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'History' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load session history.');
+    await settle();
+    expect(screen.queryByText('No sessions have been played yet')).not.toBeInTheDocument();
+    expect(api.listSessionHistory).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('No sessions have been played yet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.listSessionHistory).toHaveBeenCalledTimes(2);
   });
 });

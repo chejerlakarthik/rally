@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { CalendarDays, Loader2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
-import type { Club, PastSession, Session } from '../types';
+import { useLoad } from '../hooks/useLoad';
 import SessionCard from '../components/sessions/SessionCard';
 import PastSessionCard from '../components/sessions/PastSessionCard';
+import LoadError from '../components/ui/LoadError';
 
 type Tab = 'upcoming' | 'history';
 
@@ -18,45 +19,18 @@ export default function Sessions() {
   const { user, isAdmin } = useAuth();
   const [tab, setTab] = useState<Tab>('upcoming');
 
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [past, setPast] = useState<PastSession[]>([]);
-  const [club, setClub] = useState<Club | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const [sessionsData, clubData] = await Promise.all([api.listSessions(), api.getClub()]);
-        setSessions(sessionsData);
-        setClub(clubData);
-      } catch (error) {
-        console.error('Failed to load data:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    })();
-  }, []);
+  const upcoming = useLoad(async () => {
+    const [sessions, club] = await Promise.all([api.listSessions(), api.getClub()]);
+    return { sessions, club };
+  });
+  const sessions = upcoming.data?.sessions;
+  const club = upcoming.data?.club;
 
   // History is fetched when it is first opened rather than up front — most
-  // visits to this page are to RSVP for the next game.
-  const loadHistory = useCallback(async () => {
-    setIsLoadingHistory(true);
-    try {
-      const { items } = await api.listSessionHistory();
-      setPast(items);
-    } catch (error) {
-      console.error('Failed to load session history:', error);
-    } finally {
-      setIsLoadingHistory(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (tab === 'history' && past.length === 0 && !isLoadingHistory) {
-      loadHistory();
-    }
-  }, [tab, past.length, isLoadingHistory, loadHistory]);
+  // visits to this page are to RSVP for the next game. The read starts once:
+  // an empty or failed reply stays on screen until the member retries.
+  const history = useLoad(async () => (await api.listSessionHistory()).items, { enabled: tab === 'history' });
+  const past = history.data;
 
   return (
     <div className="space-y-6">
@@ -88,10 +62,14 @@ export default function Sessions() {
 
       {tab === 'upcoming' && (
         <>
-          {isLoading ? (
-            <div className="card flex min-h-40 items-center justify-center">
-              <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
-            </div>
+          {!sessions ? (
+            upcoming.isLoading ? (
+              <div className="card flex min-h-40 items-center justify-center">
+                <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
+              </div>
+            ) : (
+              <LoadError message="Could not load upcoming sessions." onRetry={upcoming.reload} />
+            )
           ) : sessions.length === 0 ? (
             <div className="card p-8 text-center">
               <CalendarDays className="mx-auto mb-4 h-12 w-12 text-slate-300" />
@@ -110,10 +88,14 @@ export default function Sessions() {
 
       {tab === 'history' && (
         <>
-          {isLoadingHistory ? (
-            <div className="card flex min-h-40 items-center justify-center">
-              <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
-            </div>
+          {!past ? (
+            history.error && !history.isLoading ? (
+              <LoadError message="Could not load session history." onRetry={history.reload} />
+            ) : (
+              <div className="card flex min-h-40 items-center justify-center">
+                <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
+              </div>
+            )
           ) : past.length === 0 ? (
             <div className="card p-8 text-center">
               <CalendarDays className="mx-auto mb-4 h-12 w-12 text-slate-300" />
