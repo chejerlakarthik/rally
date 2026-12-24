@@ -284,7 +284,7 @@ Triggers on push to `main` or manual dispatch:
 ## Project File Structure
 
 ```
-weekday-masters/
+rally/
 ├── .github/workflows/deploy.yml    # CI/CD pipeline
 ├── backend/
 │   ├── cmd/server/main.go          # Entry point, router setup, graceful shutdown

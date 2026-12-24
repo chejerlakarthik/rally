@@ -7,10 +7,10 @@
 [![Live App](https://img.shields.io/badge/🌐_Live_App-rally--club--app.web.app-06b6d4?style=for-the-badge)](https://rally-club-app.web.app)
 [![API](https://img.shields.io/badge/🔗_API-Cloud_Run-4285F4?style=for-the-badge)](https://rally-club-api-ef7go5yk7q-ts.a.run.app)
 
-[![deploy](https://img.shields.io/github/actions/workflow/status/karthik-chejerla-hai/weekday-masters/deploy.yml?branch=main&style=flat-square&label=deploy&logo=googlecloud&logoColor=white)](https://github.com/karthik-chejerla-hai/weekday-masters/actions/workflows/deploy.yml?query=branch%3Amain)
-[![CI](https://img.shields.io/github/actions/workflow/status/karthik-chejerla-hai/weekday-masters/ci.yml?branch=main&style=flat-square&label=tests&logo=githubactions&logoColor=white)](https://github.com/karthik-chejerla-hai/weekday-masters/actions/workflows/ci.yml?query=branch%3Amain)
-[![Backend statement coverage](https://raw.githubusercontent.com/karthik-chejerla-hai/weekday-masters/coverage-badges/backend.svg)](https://github.com/karthik-chejerla-hai/weekday-masters/actions/workflows/ci.yml?query=branch%3Amain)
-[![Frontend line coverage](https://raw.githubusercontent.com/karthik-chejerla-hai/weekday-masters/coverage-badges/frontend.svg)](https://github.com/karthik-chejerla-hai/weekday-masters/actions/workflows/ci.yml?query=branch%3Amain)
+[![deploy](https://img.shields.io/github/actions/workflow/status/chejerlakarthik/rally/deploy.yml?branch=main&style=flat-square&label=deploy&logo=googlecloud&logoColor=white)](https://github.com/chejerlakarthik/rally/actions/workflows/deploy.yml?query=branch%3Amain)
+[![CI](https://img.shields.io/github/actions/workflow/status/chejerlakarthik/rally/ci.yml?branch=main&style=flat-square&label=tests&logo=githubactions&logoColor=white)](https://github.com/chejerlakarthik/rally/actions/workflows/ci.yml?query=branch%3Amain)
+[![Backend statement coverage](https://raw.githubusercontent.com/chejerlakarthik/rally/coverage-badges/backend.svg)](https://github.com/chejerlakarthik/rally/actions/workflows/ci.yml?query=branch%3Amain)
+[![Frontend line coverage](https://raw.githubusercontent.com/chejerlakarthik/rally/coverage-badges/frontend.svg)](https://github.com/chejerlakarthik/rally/actions/workflows/ci.yml?query=branch%3Amain)
 
 [![Go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev)
@@ -103,8 +103,8 @@ schedule game days, track RSVPs, and send notifications, all from one place.
 ### 1. Clone & set up the database
 
 ```bash
-git clone https://github.com/your-org/weekday-masters.git
-cd weekday-masters
+git clone https://github.com/chejerlakarthik/rally.git
+cd rally
 docker-compose up -d   # PostgreSQL 16 on localhost:5432
 ```
 
@@ -441,7 +441,7 @@ frontend lines from the latest successful CI run on `main`. Browser scenarios
 are reported separately and do not contribute to these percentages.
 
 CI publishes SVG badges and the source commit/run in
-[`coverage.json`](https://github.com/karthik-chejerla-hai/weekday-masters/blob/coverage-badges/coverage.json)
+[`coverage.json`](https://github.com/chejerlakarthik/rally/blob/coverage-badges/coverage.json)
 on the `coverage-badges` branch. No external coverage service or extra secret is
 needed. Pull requests cannot publish badges, and failed runs leave the last
 successful measurement in place. The badges appear after the first successful
