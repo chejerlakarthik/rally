@@ -21,6 +21,11 @@ Spec 018 supersedes the earlier amendment design for settlements and shared expe
 
 ## Historical implementation plan
 
+**Next packet:** F002 — serialized role/status changes and last-admin safety, after
+F001 merges. F001 implementation and local validation are complete; see
+[f001-profile-field-ownership.md](f001-profile-field-ownership.md) and the
+[packet checklist](foundation-work-packets.md).
+
 ## Specification — done
 
 - [x] S001 Formalize the specification and review its requirements.
