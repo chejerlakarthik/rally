@@ -37,8 +37,11 @@ therefore names the revision itself and routes to that name only:
 2. **Deploy with `--no-traffic`.** The revision is created with
    `--revision-suffix`. Production keeps serving the previous revision.
 3. **Verify.** The workflow describes that revision by name. It must belong to
-   `rally-club-api`, be ready, and run the image digest that the build job
-   published. If a check fails, the job stops and no traffic moves.
+   `rally-club-api`, be ready, and run the image that the build job published.
+   The build publishes an image index, and Cloud Run records the digest of the
+   `linux/amd64` image inside it. The workflow therefore reads the published
+   index and accepts only its own digest or that image's digest. If a check
+   fails, the job stops and no traffic moves.
 4. **Route.** `gcloud run services update-traffic --to-revisions <revision>=100`.
    A retry after a concurrent-update conflict repeats the same command with the
    same revision name.
