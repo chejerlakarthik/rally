@@ -79,6 +79,17 @@ describe('Profile page', () => {
     expect(refreshUser).not.toHaveBeenCalled();
   });
 
+  it("shows the server's own words when a nickname holds an email address", async () => {
+    const message = 'a nickname cannot contain an email address or the @ sign';
+    vi.mocked(api.updateMe).mockRejectedValue({ response: { data: { error: message } } });
+
+    render(<Profile />);
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(refreshUser).not.toHaveBeenCalled();
+  });
+
   it('links every field label to its input', () => {
     render(<Profile />);
 

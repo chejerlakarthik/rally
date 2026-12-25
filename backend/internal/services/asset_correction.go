@@ -32,7 +32,7 @@ func (s *LedgerService) AssetPurchases(limit, offset int) ([]AssetPurchaseView, 
 		return nil, 0, err
 	}
 	items := []AssetPurchaseView{}
-	err := database.DB.Raw(`SELECT t.*, COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1), 'Unknown recorder') AS actor_name, e.amount_cents, COALESCE(e.units, 0) AS units,
+	err := database.DB.Raw(`SELECT t.*, COALESCE(`+displayNameSQL("u")+`, 'Unknown recorder') AS actor_name, e.amount_cents, COALESCE(e.units, 0) AS units,
  EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_transaction_id = t.id) AS reversed`+from+
 		` ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`, limit, offset).Scan(&items).Error
 	return items, total, err

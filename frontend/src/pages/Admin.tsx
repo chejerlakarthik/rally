@@ -5,7 +5,7 @@ import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 import { useLoad } from '../hooks/useLoad';
 import { announcementRequest, clearAnnouncementRequest } from '../services/announcement-request';
-import type { TimeFormat, User } from '../types';
+import type { TimeFormat, AdminMember } from '../types';
 import Avatar from '../components/ui/Avatar';
 import LoadError from '../components/ui/LoadError';
 import { displayName } from '../utils/members';
@@ -14,7 +14,7 @@ export default function Admin() {
   const { user } = useAuth();
   const announcementAttempt = useRef<ReturnType<typeof announcementRequest> | null>(null);
   const publishingAnnouncement = useRef(false);
-  const [joinRequests, setJoinRequests] = useState<User[]>([]);
+  const [joinRequests, setJoinRequests] = useState<AdminMember[]>([]);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
 
@@ -55,7 +55,7 @@ export default function Admin() {
   const isLoading = load.isLoading;
   const loadFailed = !load.data && !load.isLoading;
 
-  const decideJoinRequest = async (member: User, verb: 'approve' | 'reject') => {
+  const decideJoinRequest = async (member: AdminMember, verb: 'approve' | 'reject') => {
     setProcessingId(member.id);
     setRequestError(null);
     try {

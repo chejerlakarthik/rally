@@ -10,7 +10,7 @@ import { REASON_MAX, reasonError, useRequestId } from '../components/money/corre
 import { centsToInput, formatCents, parseDollarsToCents } from '../components/money/format';
 import { useSubmissionId } from '../hooks/useSubmissionId';
 import { displayName } from '../utils/members';
-import type { AmendPreview, AmendSeed, ApiError, PlayerBalance, Session, SettlementInput, SettlementPreview, User } from '../types';
+import type { AmendPreview, AmendSeed, ApiError, PlayerBalance, Session, SettlementInput, SettlementPreview, AdminMember } from '../types';
 
 /** Amend mode: the form opens with a live settlement's recorded values. */
 export interface SettlementAmend {
@@ -136,7 +136,7 @@ export function SettlementForm({ sessionId, amend }: { sessionId?: string; amend
           // The admin roll also names members removed since, who may stay on an amend.
           const [balances, roster] = await Promise.all([
             api.listBalances(),
-            api.adminListMembers().catch((): User[] => []),
+            api.adminListMembers().catch((): AdminMember[] => []),
           ]);
           if (!active) return;
           setMembers(balances);

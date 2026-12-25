@@ -148,7 +148,7 @@ func gameQuery(tx *gorm.DB) *gorm.DB {
 	return tx.Preload("Session").Preload("A1").Preload("A2").Preload("B1").Preload("B2").Preload("Recorder").Preload("Editor")
 }
 func gameView(g models.GameResult) GameView {
-	player := func(u *models.User) GamePlayer { return GamePlayer{ID: u.ID, Name: u.DisplayName(), FullName: u.Name} }
+	player := func(u *models.User) GamePlayer { return GamePlayer{ID: u.ID, Name: u.DisplayName(), FullName: u.PublicName()} }
 	return GameView{GameResult: g, TeamA: []GamePlayer{player(g.A1), player(g.A2)}, TeamB: []GamePlayer{player(g.B1), player(g.B2)}, SessionTitle: g.Session.Title, SessionDate: g.Session.SessionDate.Format("2006-01-02"), RecorderName: g.Recorder.DisplayName(), EditorName: g.Editor.DisplayName()}
 }
 func loadGame(tx *gorm.DB, id uuid.UUID) (*GameView, error) {
@@ -362,7 +362,7 @@ func (s *GameService) Players(ctx context.Context) ([]GamePlayer, error) {
 	err := database.DB.WithContext(ctx).Where(`membership_status = ? OR id IN (SELECT team_a1 FROM game_results UNION SELECT team_a2 FROM game_results UNION SELECT team_b1 FROM game_results UNION SELECT team_b2 FROM game_results)`, models.MembershipApproved).Order("name,id").Find(&users).Error
 	players := make([]GamePlayer, 0, len(users))
 	for _, u := range users {
-		players = append(players, GamePlayer{ID: u.ID, Name: u.DisplayName(), FullName: u.Name})
+		players = append(players, GamePlayer{ID: u.ID, Name: u.DisplayName(), FullName: u.PublicName()})
 	}
 	return players, err
 }

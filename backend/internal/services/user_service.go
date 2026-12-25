@@ -88,7 +88,7 @@ func (s *UserService) RegisterUser(profile *Auth0Profile) (*models.User, bool, e
 	user := models.User{
 		Auth0ID:          profile.Sub,
 		Email:            email,
-		Name:             profile.Name,
+		Name:             models.NameFromProfile(profile.Name),
 		ProfilePicture:   profile.Picture,
 		Role:             models.RolePending,
 		IsPlayer:         true,
@@ -149,7 +149,7 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 	// changed since `existing` was read and must not be written back.
 	fields := map[string]interface{}{"auth0_id": profile.Sub}
 	if existing.Name == "" {
-		fields["name"] = profile.Name
+		fields["name"] = models.NameFromProfile(profile.Name)
 	}
 	if existing.ProfilePicture == "" {
 		fields["profile_picture"] = profile.Picture
@@ -246,7 +246,8 @@ func (s *UserService) FindByAuth0ID(auth0ID string) (*models.User, error) {
 func (s *UserService) SyncDisplayFields(user *models.User, name, profilePicture string) (*models.User, error) {
 	return s.changeMemberFields(user.ID, memberWrite{}, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
-		if name != "" {
+		// The name is shown to every member, so an address sent as a name is cut.
+		if name = models.NameFromProfile(name); name != "" {
 			fields["name"] = name
 		}
 		if profilePicture != "" {
@@ -291,6 +292,9 @@ func (s *UserService) UpdateProfile(userID uuid.UUID, input UpdateProfileInput) 
 		}
 		if input.Nickname != nil {
 			nickname := strings.TrimSpace(*input.Nickname)
+			if err := validateTypedName("", nickname); err != nil {
+				return nil, err
+			}
 			if len([]rune(nickname)) > MaxNicknameLength {
 				return nil, fmt.Errorf("a nickname can be at most %d characters", MaxNicknameLength)
 			}
@@ -430,6 +434,9 @@ func (s *UserService) InviteMember(input InviteMemberInput) (*models.User, error
 	if name == "" {
 		return nil, errors.New("name is required")
 	}
+	if err := validateTypedName(name, input.Nickname); err != nil {
+		return nil, err
+	}
 
 	existing, err := s.FindByEmail(email)
 	if err != nil {
@@ -499,9 +506,15 @@ func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberIn
 			if name == "" {
 				return nil, errors.New("name cannot be empty")
 			}
+			if err := validateTypedName(name, ""); err != nil {
+				return nil, err
+			}
 			fields["name"] = name
 		}
 		if input.Nickname != nil {
+			if err := validateTypedName("", *input.Nickname); err != nil {
+				return nil, err
+			}
 			fields["nickname"] = strings.TrimSpace(*input.Nickname)
 		}
 		if input.PhoneNumber != nil {
@@ -846,6 +859,25 @@ func syncAccountName(tx *gorm.DB, user *models.User) error {
 	return tx.Model(&models.Account{}).
 		Where("user_id = ? AND kind = ?", user.ID, models.AccountKindPlayer).
 		Update("name", user.DisplayName()).Error
+}
+
+// ErrNameHasAddress and ErrNicknameHasAddress refuse a typed name that holds an
+// email address. Names and nicknames are shown to every member, so an address
+// in one would hand it to the whole club. A typed value is refused with a
+// sentence the person can act on, never silently rewritten.
+var (
+	ErrNameHasAddress     = errors.New("a name cannot contain an email address or the @ sign")
+	ErrNicknameHasAddress = errors.New("a nickname cannot contain an email address or the @ sign")
+)
+
+func validateTypedName(name, nickname string) error {
+	if models.HasAddress(name) {
+		return ErrNameHasAddress
+	}
+	if models.HasAddress(nickname) {
+		return ErrNicknameHasAddress
+	}
+	return nil
 }
 
 func validateEmail(email string) error {

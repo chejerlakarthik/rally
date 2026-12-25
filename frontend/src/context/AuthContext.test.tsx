@@ -108,7 +108,7 @@ describe('AuthContext', () => {
     vi.mocked(api.authCallback).mockResolvedValue({
       user: {
         id: 'u-1',
-        auth0_id: 'auth0|1',
+        has_signed_in: true,
         email: 'jane@admin.com',
         name: 'Jane Admin',
         nickname: '',
@@ -150,7 +150,7 @@ describe('AuthContext', () => {
     vi.mocked(api.authCallback).mockResolvedValue({
       user: {
         id: 'u-1',
-        auth0_id: 'auth0|1',
+        has_signed_in: true,
         email: 'jane@admin.com',
         name: 'Jane Admin',
         nickname: '',

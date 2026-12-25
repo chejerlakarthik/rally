@@ -3,9 +3,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AdminRSVPForm from './AdminRSVPForm';
 import { api } from '../../services/api';
-import type { GuestRSVP, User } from '../../types';
+import type { GuestRSVP, PublicMember } from '../../types';
 vi.mock('../../services/api', () => ({ api: { listMembers: vi.fn(), saveGuestRSVP: vi.fn(), deleteGuestRSVP: vi.fn(), adminAddRSVP: vi.fn() } }));
-const payer = { id: 'payer', name: 'Pat Smith', membership_status: 'approved' } as User;
+const payer: PublicMember = { id: 'payer', name: 'Pat Smith', nickname: '', profile_picture: '' };
 const guest = { id: 'g1', guest_name: 'Alex', charged_to_user_id: 'payer', charged_to_user: payer, status: 'in' } as GuestRSVP;
 const onSaved = vi.fn().mockResolvedValue(undefined);
 beforeEach(() => {

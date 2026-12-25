@@ -49,7 +49,10 @@ func TestRoleRoute_AllowsDemotionWhileAnotherApprovedAdminRemains(t *testing.T) 
 	admin := makeAdmin(t)
 	second := makeAdmin(t)
 
-	var demoted models.User
+	// The role is on the admin detail shape only; models.User does not decode it.
+	var demoted struct {
+		Role models.UserRole `json:"role"`
+	}
 	h.as(admin).put("/api/admin/users/"+second.ID.String()+"/role",
 		map[string]string{"role": "player"}).expect(http.StatusOK).decode(&demoted)
 	if demoted.Role != models.RolePlayer {
