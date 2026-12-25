@@ -58,7 +58,16 @@ missing purchase before the admin commits rather than after they press settle.
 
 ## `POST /api/admin/sessions/:id/settle` — group `admin`
 
-Same request body as the preview. Posts the settlement atomically (FR-021, FR-023).
+Same request body as the preview, plus a required `expected_preview`: the `fingerprint`
+the preview returned (64 lowercase hex characters). The server costs the session again
+under its locks and settles only when the fingerprint still matches, so the amounts
+posted are the amounts the admin reviewed. Posts the settlement atomically (FR-021,
+FR-023).
+
+The body must be exactly one JSON object. An empty body, broken JSON, a field of the
+wrong type, or content after the object is rejected before any money is written. The
+preview applies the same rule, except that an empty body is valid there and returns
+the default preview.
 
 Returns the created settlement, its charge lines, and the transaction. Then, as a
 consequence rather than a separate call, sends balance reminders to participants whose
@@ -68,6 +77,9 @@ resulting balance is below threshold (FR-034).
 
 | Code | HTTP | When |
 |---|---|---|
+| `bad_request` | 400 | The body is empty or is not exactly one valid JSON object. Nothing is written. |
+| `preview_required` | 400 | `expected_preview` is missing or malformed. Nothing is written. |
+| `preview_changed` | 409 | Costs changed after the preview. Review a new preview. Nothing is written. |
 | `session_already_settled` | 409 | A live settlement exists. Reverse it first (FR-024). |
 | `shuttle_stock_short` | 422 | Stock is short. Nothing is written. |
 | `not_settleable` | 422 | The session is cancelled, or has not finished yet. |
