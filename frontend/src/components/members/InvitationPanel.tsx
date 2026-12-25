@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Loader2, Mail, Send, X } from 'lucide-react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { api } from '../../services/api';
-import type { InvitationDelivery, InvitationPreview, User } from '../../types';
+import type { InvitationDelivery, InvitationPreview, AdminMember } from '../../types';
 import { displayName } from '../../utils/members';
 
 function message(error: unknown): string {
@@ -10,7 +10,7 @@ function message(error: unknown): string {
     || 'The request did not finish. Use Check result to retrieve its status without sending another email.';
 }
 
-export default function InvitationPanel({ member, onClose }: { member: User; onClose: () => void }) {
+export default function InvitationPanel({ member, onClose }: { member: AdminMember; onClose: () => void }) {
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

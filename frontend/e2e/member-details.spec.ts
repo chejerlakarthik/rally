@@ -3,9 +3,9 @@ import { test, expect, members, preferences, json } from './support/fixtures';
 test.use({ identity: 'admin' });
 const longName = 'Alexandertheverylongdisplaynamethatmustwrap';
 const roster = [
-  { ...members[0], role: 'admin', nickname: longName, phone_number: '', email: '' },
+  { ...members[0], role: 'admin', nickname: longName, display_name: longName, phone_number: '', email: '' },
   members[1],
-  { ...members[2], auth0_id: 'invite:casey' },
+  { ...members[2], has_signed_in: false },
   { ...members[3], membership_status: 'removed' },
 ];
 

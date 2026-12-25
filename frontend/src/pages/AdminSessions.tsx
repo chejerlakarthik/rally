@@ -259,8 +259,8 @@ export default function AdminSessions() {
 
           {/* Session Type Radio Buttons */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">Session Type *</label>
-            <div className="flex gap-6">
+            <span id="session-type-label" className="block text-sm font-medium text-slate-700 mb-2">Session Type *</span>
+            <div role="radiogroup" aria-labelledby="session-type-label" className="flex gap-6">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="radio"
@@ -286,8 +286,9 @@ export default function AdminSessions() {
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Date *</label>
+              <label htmlFor="session-date" className="block text-sm font-medium text-slate-700 mb-1">Date *</label>
               <input
+                id="session-date"
                 type="date"
                 required
                 value={formData.session_date}
@@ -298,8 +299,9 @@ export default function AdminSessions() {
 
             {formData.is_recurring && (
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Number of Occurrences *</label>
+                <label htmlFor="session-occurrences" className="block text-sm font-medium text-slate-700 mb-1">Number of Occurrences *</label>
                 <select
+                  id="session-occurrences"
                   value={formData.occurrences}
                   onChange={(e) => setFormData({ ...formData, occurrences: parseInt(e.target.value) })}
                   className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -312,8 +314,9 @@ export default function AdminSessions() {
             )}
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Start Time *</label>
+              <label htmlFor="session-start-time" className="block text-sm font-medium text-slate-700 mb-1">Start Time *</label>
               <input
+                id="session-start-time"
                 type="time"
                 required
                 value={formData.start_time}
@@ -323,8 +326,9 @@ export default function AdminSessions() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">End Time *</label>
+              <label htmlFor="session-end-time" className="block text-sm font-medium text-slate-700 mb-1">End Time *</label>
               <input
+                id="session-end-time"
                 type="time"
                 required
                 value={formData.end_time}
@@ -334,8 +338,9 @@ export default function AdminSessions() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Courts *</label>
+              <label htmlFor="session-courts" className="block text-sm font-medium text-slate-700 mb-1">Courts *</label>
               <select
+                id="session-courts"
                 value={formData.courts}
                 onChange={(e) => setFormData({ ...formData, courts: parseInt(e.target.value) })}
                 className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -348,8 +353,9 @@ export default function AdminSessions() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+            <label htmlFor="session-description" className="block text-sm font-medium text-slate-700 mb-1">Description</label>
             <textarea
+              id="session-description"
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -376,8 +382,9 @@ export default function AdminSessions() {
                 {formData.is_recurring ? (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Days Before Session</label>
+                      <label htmlFor="deadline-days-before" className="block text-sm font-medium text-slate-700 mb-1">Days Before Session</label>
                       <select
+                        id="deadline-days-before"
                         value={deadlineDaysBefore}
                         onChange={(e) => setDeadlineDaysBefore(parseInt(e.target.value))}
                         className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -388,8 +395,9 @@ export default function AdminSessions() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Deadline Time (Sydney time)</label>
+                      <label htmlFor="deadline-time" className="block text-sm font-medium text-slate-700 mb-1">Deadline Time (Sydney time)</label>
                       <input
+                        id="deadline-time"
                         type="time"
                         value={deadlineTime}
                         onChange={(e) => setDeadlineTime(e.target.value)}
@@ -399,8 +407,9 @@ export default function AdminSessions() {
                   </>
                 ) : (
                   <div className="sm:col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Deadline Date & Time (Sydney time)</label>
+                    <label htmlFor="deadline-datetime" className="block text-sm font-medium text-slate-700 mb-1">Deadline Date & Time (Sydney time)</label>
                     <input
+                      id="deadline-datetime"
                       type="datetime-local"
                       required
                       value={deadlineDatetime}

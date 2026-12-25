@@ -292,13 +292,23 @@ func (s *LedgerService) BalanceOfUser(userID uuid.UUID) (int64, error) {
 	return balance, err
 }
 
+// displayNameSQL is models.User.DisplayName in SQL, for a users row under the
+// given alias: the nickname, else the first word of the name, each with any
+// email address cut at "@" first (models.WithoutAddress). It yields NULL when
+// the join found no user, so it can sit inside a COALESCE.
+func displayNameSQL(alias string) string {
+	return fmt.Sprintf(
+		`COALESCE(NULLIF(btrim(split_part(%[1]s.nickname, '@', 1)), ''), split_part(btrim(split_part(%[1]s.name, '@', 1)), ' ', 1))`,
+		alias)
+}
+
 // AllPlayerBalances lists every approved member with their balance, including
 // members who have never transacted — an empty row is information too.
 func (s *LedgerService) AllPlayerBalances() ([]PlayerBalance, error) {
 	var balances []PlayerBalance
 	err := database.DB.Raw(`
 		SELECT u.id AS user_id,
-		       COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1)) AS name,
+		       `+displayNameSQL("u")+` AS name,
 		       u.profile_picture,
 		       COALESCE(SUM(e.amount_cents), 0) AS balance_cents
 		FROM users u
@@ -306,7 +316,7 @@ func (s *LedgerService) AllPlayerBalances() ([]PlayerBalance, error) {
 		LEFT JOIN ledger_entries e ON e.account_id = a.id
 		WHERE u.membership_status = ?
 		GROUP BY u.id, u.nickname, u.name, u.profile_picture
-		ORDER BY COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1))
+		ORDER BY `+displayNameSQL("u")+`
 	`, models.MembershipApproved).Scan(&balances).Error
 	return balances, err
 }

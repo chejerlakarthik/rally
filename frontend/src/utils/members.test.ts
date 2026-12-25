@@ -6,6 +6,21 @@ describe('displayName', () => {
     expect(displayName({ name: 'Priya Raman', nickname: 'Pri' })).toBe('Pri');
   });
 
+  it("uses the server's display name for a member with no name or nickname", () => {
+    expect(displayName({ name: '', nickname: '', display_name: 'Member' })).toBe('Member');
+  });
+
+  it('follows an edited nickname even when the display name in hand is older', () => {
+    expect(displayName({ name: 'Priya Raman', nickname: 'Ace', display_name: 'Priya' })).toBe('Ace');
+  });
+
+  it('never shows an email address stored as a name or nickname', () => {
+    expect(displayName({ name: 'first.last@example.com', nickname: '' })).toBe('first.last');
+    expect(displayName({ name: 'Jo Bloggs', nickname: 'jo@example.com' })).toBe('jo');
+    expect(displayName({ name: 'Jo Bloggs', nickname: '@handle' })).toBe('Jo');
+    expect(displayName({ name: '@handle', nickname: '', display_name: 'Member' })).toBe('Member');
+  });
+
   it('falls back to the first name, which is what people are called courtside', () => {
     expect(displayName({ name: 'Priya Raman', nickname: '' })).toBe('Priya');
   });
@@ -41,11 +56,11 @@ describe('firstName', () => {
 });
 
 describe('isPendingInvite', () => {
-  it('recognises the placeholder subject an invite carries', () => {
-    expect(isPendingInvite({ auth0_id: 'invite:6f1c9e2a-0000-4000-8000-000000000000' })).toBe(true);
+  it('recognises a member who has not signed in yet', () => {
+    expect(isPendingInvite({ has_signed_in: false })).toBe(true);
   });
 
-  it('does not mistake a real Auth0 subject for one', () => {
-    expect(isPendingInvite({ auth0_id: 'google-oauth2|110358' })).toBe(false);
+  it('does not mistake a signed-in member for one', () => {
+    expect(isPendingInvite({ has_signed_in: true })).toBe(false);
   });
 });

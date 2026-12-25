@@ -9,14 +9,50 @@ vi.mock('../context/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../services/api', () => ({ api: { getClub: vi.fn() } }));
 
 const login = vi.fn();
+const loginWithAccountChoice = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(useAuth).mockReturnValue({ login } as unknown as ReturnType<typeof useAuth>);
+  sessionStorage.clear();
+  vi.mocked(useAuth).mockReturnValue({ login, loginWithAccountChoice } as unknown as ReturnType<typeof useAuth>);
   vi.mocked(api.getClub).mockResolvedValue({} as never);
 });
 
 describe('Home page', () => {
+  it('uses the Google account chooser for the next sign-in press after a member asked to switch account', async () => {
+    sessionStorage.setItem('rally:switch-account', 'true');
+    render(<Home />);
+
+    // Showing the page starts nothing and leaves the request in place.
+    expect(await screen.findByRole('heading', { name: 'Rally', level: 1 })).toBeInTheDocument();
+    expect(loginWithAccountChoice).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('rally:switch-account')).toBe('true');
+
+    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    expect(loginWithAccountChoice).toHaveBeenCalledOnce();
+    expect(login).not.toHaveBeenCalled();
+    // One use only: the next press is a normal sign-in.
+    expect(sessionStorage.getItem('rally:switch-account')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    expect(login).toHaveBeenCalledOnce();
+    expect(loginWithAccountChoice).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to normal sign-in when browser storage is unavailable', async () => {
+    const getItem = vi.fn(() => { throw new Error('denied'); });
+    vi.stubGlobal('sessionStorage', { getItem, setItem: getItem, removeItem: getItem });
+    render(<Home />);
+
+    try {
+      await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(getItem).toHaveBeenCalled();
+    expect(login).toHaveBeenCalledOnce();
+    expect(loginWithAccountChoice).not.toHaveBeenCalled();
+  });
+
   it('offers the sign-in action', async () => {
     render(<Home />);
 

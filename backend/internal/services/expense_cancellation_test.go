@@ -48,7 +48,7 @@ func TestCancelUnplayedRetainsAttendanceWithoutSideEffects(t *testing.T) {
 	if err != nil || len(items) != 0 {
 		t.Fatalf("pending=%+v err=%v", items, err)
 	}
-	history, _, err := f.settlement.ListPastSessions(50, 0)
+	history, _, err := f.settlement.ListPastSessions(50, 0, PlayDateRange{})
 	if err != nil || len(history) != 1 || history[0].Status != models.SessionStatusCancelled || history[0].Settled {
 		t.Fatalf("history=%+v err=%v", history, err)
 	}

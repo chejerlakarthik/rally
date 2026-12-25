@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import axios from 'axios';
 import { api } from '../../services/api';
-import type { GuestRSVP, RSVP, SelectableRSVPStatus, User } from '../../types';
+import type { GuestRSVP, PublicMember, RSVP, SelectableRSVPStatus } from '../../types';
 import { displayName } from '../../utils/members';
 
 const responseLabels = { in: 'In', maybe: 'Maybe', out: 'Out', waitlisted: 'Waitlisted' };
@@ -23,7 +23,7 @@ export default function AdminRSVPForm({ sessionId, rsvps, guests = [], initialGu
   const [kind, setKind] = useState<'member' | 'guest'>(initialGuest ? 'guest' : 'member');
   const [guestId, setGuestId] = useState(initialGuest?.id || '');
   const [guestName, setGuestName] = useState(initialGuest?.guest_name || '');
-  const [members, setMembers] = useState<User[]>([]);
+  const [members, setMembers] = useState<PublicMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [userId, setUserId] = useState(initialGuest?.charged_to_user_id || '');
@@ -36,8 +36,8 @@ export default function AdminRSVPForm({ sessionId, rsvps, guests = [], initialGu
   useEffect(() => {
     let active = true;
     api.listMembers().then(data => {
-      if (active) setMembers(data.filter(member => member.membership_status === 'approved')
-        .sort((a, b) => displayName(a).localeCompare(displayName(b))));
+      // The roster endpoint lists approved members only.
+      if (active) setMembers([...data].sort((a, b) => displayName(a).localeCompare(displayName(b))));
     }).catch(() => {
       if (active) setLoadError(true);
     }).finally(() => {

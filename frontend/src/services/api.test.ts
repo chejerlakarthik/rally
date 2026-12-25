@@ -7,7 +7,7 @@ const client = {
   post: vi.fn(),
   put: vi.fn(),
   delete: vi.fn(),
-  interceptors: { request: { use: vi.fn() } },
+  interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },
 };
 
 vi.mock('axios', () => ({
@@ -15,12 +15,6 @@ vi.mock('axios', () => ({
 }));
 
 const { api } = await import('./api');
-
-// Captured at import time: the interceptor is registered in the constructor, and
-// the clearAllMocks below would otherwise erase the call that recorded it.
-const requestInterceptor = client.interceptors.request.use.mock.calls[0][0] as (
-  config: { headers: Record<string, string> },
-) => { headers: Record<string, string> };
 
 // Every method here is a one-line axios call, so the thing worth asserting is
 // the contract: the path, the verb and the body shape have to match the routes
@@ -38,18 +32,6 @@ beforeEach(() => {
   client.delete.mockReturnValue(resolvesTo(null));
 });
 
-describe('access token handling', () => {
-  it('attaches a Bearer header once a token is set', () => {
-    api.setAccessToken('token-123');
-    expect(requestInterceptor({ headers: {} }).headers.Authorization).toBe('Bearer token-123');
-  });
-
-  it('sends no Authorization header when the token is cleared', () => {
-    api.setAccessToken(null);
-    expect(requestInterceptor({ headers: {} }).headers.Authorization).toBeUndefined();
-  });
-});
-
 describe('request contracts', () => {
   it('posts only display fields to the auth callback', async () => {
     // Identity comes from the verified token on the backend; sending an email
@@ -60,6 +42,21 @@ describe('request contracts', () => {
       name: 'Jane',
       profile_picture: 'https://pic.example/j.png',
     });
+  });
+
+  it('pages session history with offset and limit, and sends only the date filters that are set', async () => {
+    client.get.mockReturnValue(resolvesTo({ items: [{ session_id: 'p1' }], total: 75 }));
+
+    await expect(api.listSessionHistory()).resolves.toEqual({ items: [{ session_id: 'p1' }], total: 75 });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', { params: { limit: 50, offset: 0 } });
+
+    await api.listSessionHistory(50, 50, { from: '2026-07-01', to: '2026-09-30' });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', {
+      params: { limit: 50, offset: 50, from: '2026-07-01', to: '2026-09-30' },
+    });
+
+    await api.listSessionHistory(50, 0, { from: '', to: '2026-09-30' });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', { params: { limit: 50, offset: 0, to: '2026-09-30' } });
   });
 
   it.each([

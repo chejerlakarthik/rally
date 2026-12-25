@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import AdminMembers from './AdminMembers';
 import { api } from '../services/api';
-import type { User } from '../types';
+import type { AdminMember } from '../types';
 
 vi.mock('../context/useAuth', () => ({ useAuth: () => ({ user: { id: 'current-admin' } }) }));
 
@@ -21,10 +21,10 @@ vi.mock('../services/api', () => ({
   },
 }));
 
-function makeMember(overrides: Partial<User> = {}): User {
+function makeMember(overrides: Partial<AdminMember> = {}): AdminMember {
   return {
     id: 'user-1',
-    auth0_id: 'google-oauth2|1',
+    has_signed_in: true,
     email: 'signed.in@example.com',
     name: 'Signed In',
     nickname: '',
@@ -40,10 +40,10 @@ function makeMember(overrides: Partial<User> = {}): User {
 }
 
 /** A member an admin added who has never signed in. */
-function makeInvited(overrides: Partial<User> = {}): User {
+function makeInvited(overrides: Partial<AdminMember> = {}): AdminMember {
   return makeMember({
     id: 'user-2',
-    auth0_id: 'invite:6f1c9e2a-0000-4000-8000-000000000000',
+    has_signed_in: false,
     email: 'invited@example.com',
     name: 'Not Yet Here',
     ...overrides,

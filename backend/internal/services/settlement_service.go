@@ -1023,7 +1023,8 @@ const historyQuery = importedSessionsQuery + `, history AS (
         (st.id IS NOT NULL) AS settled,
         COALESCE(charges.total_cents,0) AS total_cents,
         COALESCE(charges.player_count,0) AS player_count,
-        ''::text AS imported_date, ''::text AS date_basis, s.ends_at AS sort_at
+        ''::text AS imported_date, ''::text AS date_basis, s.ends_at AS sort_at,
+        (COALESCE(s.starts_at, s.ends_at) AT TIME ZONE 'Australia/Sydney')::date AS play_date
  FROM sessions s
  LEFT JOIN settlements st ON st.session_id=s.id AND st.reversed_at IS NULL
  LEFT JOIN (SELECT settlement_id,SUM(amount_cents) AS total_cents,COUNT(*) AS player_count
@@ -1037,11 +1038,45 @@ const historyQuery = importedSessionsQuery + `, history AS (
          WHERE r.import_id=i.import_id AND r.played_date=i.played_date
            AND r.is_session=true AND c.charge_cents>0),
         to_char(i.played_date,'YYYY-MM-DD'), i.date_basis,
-        i.played_date::timestamp AT TIME ZONE 'Australia/Sydney'
+        i.played_date::timestamp AT TIME ZONE 'Australia/Sydney',
+        i.played_date::date
  FROM imported i
 )`
 
-func (s *SettlementService) ListPastSessions(limit, offset int) ([]PastSessionView, int64, error) {
+// PlayDateRange limits history to sessions played on a span of Sydney calendar
+// days. Both ends are inclusive, and a nil end is open.
+type PlayDateRange struct {
+	From *time.Time
+	To   *time.Time
+}
+
+// where returns the filter over history.play_date. The day is compared as a
+// date, never as an instant, so daylight saving cannot move a boundary: a game
+// at 00:30 Sydney time belongs to that Sydney day although it is the previous
+// day in UTC.
+func (r PlayDateRange) where() (string, []any) {
+	clause, args := "", []any{}
+	add := func(day *time.Time, comparison string) {
+		if day == nil {
+			return
+		}
+		if clause == "" {
+			clause = " WHERE "
+		} else {
+			clause += " AND "
+		}
+		clause += "play_date " + comparison + " ?::date"
+		args = append(args, day.In(utils.SydneyLocation).Format("2006-01-02"))
+	}
+	add(r.From, ">=")
+	add(r.To, "<=")
+	return clause, args
+}
+
+// ListPastSessions pages through history, newest first. session_id breaks ties
+// between sessions that ended together, so the order is total and consecutive
+// pages neither repeat nor skip a row.
+func (s *SettlementService) ListPastSessions(limit, offset int, between PlayDateRange) ([]PastSessionView, int64, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -1049,12 +1084,15 @@ func (s *SettlementService) ListPastSessions(limit, offset int) ([]PastSessionVi
 		offset = 0
 	}
 	now := utils.NowInSydney()
+	where, filterArgs := between.where()
+	args := append([]any{now}, filterArgs...)
 	var total int64
-	if err := database.DB.Raw(historyQuery+" SELECT COUNT(*) FROM history", now).Scan(&total).Error; err != nil {
+	if err := database.DB.Raw(historyQuery+" SELECT COUNT(*) FROM history"+where, args...).Scan(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var views []PastSessionView
-	err := database.DB.Raw(historyQuery+" SELECT * FROM history ORDER BY sort_at DESC, session_id DESC LIMIT ? OFFSET ?", now, limit, offset).Scan(&views).Error
+	err := database.DB.Raw(historyQuery+" SELECT * FROM history"+where+" ORDER BY sort_at DESC, session_id DESC LIMIT ? OFFSET ?",
+		append(args, limit, offset)...).Scan(&views).Error
 	return views, total, err
 }
 

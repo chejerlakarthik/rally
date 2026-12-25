@@ -1,11 +1,15 @@
 name: Preview Cleanup
 
 # A merged PR used to leave its Hosting preview channel serving. The backend
-# half was torn down correctly — Neon branch deleted, Cloud Run tag removed —
-# but nothing deleted the channel, so the preview site stayed public until the
-# 7-day `expires` on the deploy caught up with it. Both halves are handled here
-# now, and the job verifies its own work rather than reporting success either
-# way (see "Verify" below).
+# half was torn down correctly, but nothing deleted the channel, so the preview
+# site stayed public until the 7-day `expires` on the deploy caught up with it.
+# Both halves are handled here now, and the job verifies its own work rather
+# than reporting success either way (see "Verify" below).
+#
+# The backend half is the Neon branch and the PR's own Cloud Run service
+# (rally-club-api-pr-<n>). Previews opened before each PR had its own service
+# were tagged revisions of the production service; that tag is still removed
+# here when one is found.
 
 on:
   pull_request:
@@ -19,10 +23,21 @@ on:
         type: boolean
         default: true
 
+# Shares the group preview-deploy.yml uses for the same PR, so closing a PR
+# cancels a preview deploy that is still running instead of racing it: a deploy
+# that finished after this teardown would recreate the service and the Neon
+# branch with nothing left to remove them. Manual sweeps get a group of their
+# own and never cancel each other.
+concurrency:
+  group: preview-${{ github.event.pull_request.number || format('sweep-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 env:
   GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   GCP_REGION: australia-southeast1
   BACKEND_SERVICE_NAME: rally-club-api
+  # Meaningful on pull_request only; the sweep jobs do not use it.
+  PREVIEW_SERVICE_NAME: rally-club-api-pr-${{ github.event.pull_request.number }}
 
 jobs:
   # ============================================
@@ -38,7 +53,7 @@ jobs:
       id-token: write
 
     steps:
-      # The teardown sources .github/scripts/hosting-channels.sh, so the
+      # The teardown sources scripts under .github/scripts, so the
       # repository has to be on disk before anything else runs.
       - uses: actions/checkout@v5
 
@@ -74,15 +89,25 @@ jobs:
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v3
 
-      # Removing the tag is what takes the pr-N URL out of service. It does not
-      # delete the revision, which stays as an untagged, no-traffic revision.
-      - name: Remove Cloud Run revision tag
+      # Deleting the service takes the preview URL out of service and removes
+      # every revision with it. Only a missing service counts as "already gone";
+      # a permission or network failure must not read as success.
+      - name: Delete the PR's Cloud Run service
+        id: service-cleanup
         continue-on-error: true
         run: |
-          gcloud run services update-traffic ${{ env.BACKEND_SERVICE_NAME }} \
-            --project ${{ env.GCP_PROJECT_ID }} \
-            --region ${{ env.GCP_REGION }} \
-            --remove-tags pr-${{ github.event.pull_request.number }}
+          source .github/scripts/preview-cleanup.sh
+          delete_preview_service "$PREVIEW_SERVICE_NAME"
+
+      # Transitional: only for a PR whose preview was deployed before previews
+      # moved to their own services. Delete this step once no such PR is open.
+      - name: Remove a legacy revision tag from the production service
+        continue-on-error: true
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          source .github/scripts/preview-cleanup.sh
+          remove_legacy_cloud_run_tag "pr-${PR_NUMBER}"
 
       - name: Delete the private preview scheduler and worker
         id: worker-cleanup
@@ -149,6 +174,11 @@ jobs:
             failed=1
           fi
 
+          if [[ '${{ steps.service-cleanup.outcome }}' == 'failure' ]]; then
+            echo '::error::Cloud Run preview service cleanup failed; the rest of the teardown has still been attempted.'
+            failed=1
+          fi
+
           if channels=$(list_channels); then
             for channel in $channels; do
               if channel_belongs_to_pr "$channel" "$PR_NUMBER"; then
@@ -161,7 +191,16 @@ jobs:
             failed=1
           fi
 
-          # A deploy already in progress can reattach the tag during teardown.
+          # Both Cloud Run checks run as the backend identity, which is the one
+          # that deploys and deletes these services. The service must be
+          # positively absent: a lookup that fails for any other reason fails
+          # the check.
+          if ! CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${BACKEND_CREDENTIALS:?}" \
+            verify_preview_service_absent "$PREVIEW_SERVICE_NAME"; then
+            failed=1
+          fi
+
+          # Legacy previews only: the pr-N tag on the production service.
           if ! CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${BACKEND_CREDENTIALS:?}" \
             verify_cloud_run_tag_absent "pr-${PR_NUMBER}"; then
             failed=1
@@ -207,3 +246,40 @@ jobs:
           source .github/scripts/hosting-channels.sh
           source .github/scripts/preview-cleanup.sh
           sweep_closed_hosting_channels
+
+  # ============================================
+  # SWEEP UP PREVIEW SERVICES FOR PRS THAT ARE ALREADY CLOSED
+  # ============================================
+  # A separate job, not more steps in the one above: the services belong to the
+  # backend identity and the channels to the frontend one, and neither sweep
+  # should be skipped because the other failed.
+  sweep-services:
+    name: Sweep Closed-PR Preview Services
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Authenticate to Google Cloud (backend)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.BACKEND_SA_EMAIL }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Delete Cloud Run preview services for closed PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          source .github/scripts/preview-cleanup.sh
+          sweep_closed_preview_services

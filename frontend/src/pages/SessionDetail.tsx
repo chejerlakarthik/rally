@@ -3,27 +3,33 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Calendar, Clock, Users, MapPin, AlertCircle, Loader2 } from 'lucide-react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { isAxiosError } from 'axios';
+import { isNotFound, useLoad } from '../hooks/useLoad';
 import { useSessionRSVPTiming } from '../hooks/useSessionRSVPTiming';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
-import type { Club, Session, RSVPSummary, SelectableRSVPStatus, RSVP, GuestRSVP } from '../types';
+import type { SelectableRSVPStatus, GuestRSVP } from '../types';
 import { formatSessionDate, formatSessionTimeRange, formatSessionVenue } from '../utils/session-display';
 import { sessionResponses } from '../utils/player-responses';
 import RSVPButton from '../components/rsvp/RSVPButton';
 import PlayerList from '../components/rsvp/PlayerList';
 import AdminRSVPForm from '../components/rsvp/AdminRSVPForm';
 import Badge from '../components/ui/Badge';
+import LoadError from '../components/ui/LoadError';
 
 export default function SessionDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [club, setClub] = useState<Club | null>(null);
-  const [summary, setSummary] = useState<RSVPSummary | null>(null);
-  const [myRsvp, setMyRsvp] = useState<RSVP | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const load = useLoad(async () => {
+    const [data, club] = await Promise.all([api.getSession(id!), api.getClub().catch(() => null)]);
+    return { ...data, club };
+  }, { enabled: !!id, key: id });
+  const loadSession = load.reload;
+  const session = load.data?.session ?? null;
+  const club = load.data?.club ?? null;
+  const summary = load.data?.rsvp_summary ?? null;
+  const myRsvp = session?.rsvps?.find(r => r.user_id === user?.id) ?? null;
   const [editingGuest, setEditingGuest] = useState<GuestRSVP | null>(null);
   const [rsvpError, setRsvpError] = useState<string | null>(null);
   const { startsAt, now, isDeadlinePassed, canJoin, isStartUnavailable } = useSessionRSVPTiming(session);
@@ -33,26 +39,6 @@ export default function SessionDetail() {
     if (editingGuest) guestDialog.current?.showModal();
     else if (guestDialog.current?.open) guestDialog.current.close();
   }, [editingGuest]);
-
-  useEffect(() => {
-    if (id) loadSession();
-  }, [id]);
-
-  const loadSession = async () => {
-    if (!id) return;
-    try {
-      const [data, clubData] = await Promise.all([api.getSession(id), api.getClub().catch(() => null)]);
-      setSession(data.session);
-      setClub(clubData);
-      setSummary(data.rsvp_summary);
-      const userRsvp = data.session.rsvps?.find(r => r.user_id === user?.id);
-      setMyRsvp(userRsvp || null);
-    } catch (error) {
-      console.error('Failed to load session:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const handleRSVP = async (status: SelectableRSVPStatus) => {
     if (!id) return;
@@ -73,7 +59,7 @@ export default function SessionDetail() {
     }
   };
 
-  if (isLoading) {
+  if (!session && (load.isLoading || !load.error)) {
     return (
       <div className="bg-white rounded-xl border border-slate-200 p-8 flex items-center justify-center">
         <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
@@ -82,6 +68,10 @@ export default function SessionDetail() {
   }
 
   if (!session) {
+    // Only a 404 reply means that the session does not exist.
+    if (!isNotFound(load.error)) {
+      return <LoadError message="Could not load this session." onRetry={loadSession} />;
+    }
     return (
       <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
         <AlertCircle className="w-12 h-12 text-red-400 mx-auto mb-4" />
@@ -127,6 +117,10 @@ export default function SessionDetail() {
         <ArrowLeft className="w-5 h-5" />
         Back
       </button>
+
+      {!!load.error && (
+        <LoadError variant="notice" message="Could not refresh this session. The details below may be out of date." onRetry={loadSession} />
+      )}
 
       <div className="bg-white rounded-xl border border-slate-200 p-6">
         <div className="flex items-start justify-between mb-4">

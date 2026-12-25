@@ -58,7 +58,7 @@ func TestImportedHistoryReplacesDuplicateSchedulesBeforePaging(t *testing.T) {
 	seen := map[uuid.UUID]bool{}
 	var importedID uuid.UUID
 	for offset := 0; offset < 3; offset++ {
-		page, total, err := service.ListPastSessions(1, offset)
+		page, total, err := service.ListPastSessions(1, offset, PlayDateRange{})
 		if err != nil || total != 3 || len(page) != 1 {
 			t.Fatalf("page %d: %+v, total %d, error %v", offset, page, total, err)
 		}
@@ -84,7 +84,7 @@ func TestImportedHistoryReplacesDuplicateSchedulesBeforePaging(t *testing.T) {
 	if !seen[unmatched.ID] || importedID == uuid.Nil {
 		t.Fatal("missing native schedule or imported game")
 	}
-	page, total, err := service.ListPastSessions(1, 3)
+	page, total, err := service.ListPastSessions(1, 3, PlayDateRange{})
 	if err != nil || total != 3 || len(page) != 0 {
 		t.Fatalf("end of history: %+v, %d, %v", page, total, err)
 	}
@@ -195,7 +195,7 @@ func TestImportedHistoryKeepsNativeSettlementsAndReversals(t *testing.T) {
 			}
 		}
 	}
-	history, total, err := service.ListPastSessions(50, 0)
+	history, total, err := service.ListPastSessions(50, 0, PlayDateRange{})
 	if err != nil || total != 4 || len(history) != 4 {
 		t.Fatalf("history lost native records: %+v, %d, %v", history, total, err)
 	}
