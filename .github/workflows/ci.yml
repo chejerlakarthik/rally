@@ -51,6 +51,9 @@ jobs:
       - name: Test preview cleanup verification
         run: bash .github/scripts/preview-cleanup.test.sh
 
+      - name: Test revision image verification
+        run: bash .github/scripts/revision-image.test.sh
+
       - name: Set up Go
         uses: actions/setup-go@v6
         with:

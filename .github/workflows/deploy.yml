@@ -159,10 +159,31 @@ jobs:
 
       # Nothing is routed on trust. Before any traffic moves, the named revision
       # must exist, belong to the production service, be ready, and run the
-      # exact image digest the build job published. A failure here leaves
-      # production on the previous revision.
+      # image the build job published. A failure here leaves production on the
+      # previous revision.
+      #
+      # The build job publishes an image index (the linux/amd64 image plus an
+      # attestation) and passes on the index digest. Cloud Run resolves the index
+      # and records the linux/amd64 image's own digest on the revision, so the
+      # revision is checked against the digests read from the published index,
+      # not against the index digest alone. See revision-image.sh.
       - name: Verify the revision runs the published image
         run: |
+          source .github/scripts/revision-image.sh
+
+          # Fetched by digest, so the content is the object the build published.
+          if ! published_manifest=$(docker buildx imagetools inspect --raw "$IMAGE"); then
+            echo "::error::Could not read the published image manifest ${IMAGE_DIGEST}"
+            echo "::error::Refusing to route production traffic; the previous revision keeps serving."
+            exit 1
+          fi
+          if ! accepted_digests=$(accepted_image_digests "$IMAGE_DIGEST" <<<"$published_manifest"); then
+            echo "::error::The published image manifest ${IMAGE_DIGEST} could not be parsed"
+            echo "::error::Refusing to route production traffic; the previous revision keeps serving."
+            exit 1
+          fi
+          image_repository=${IMAGE%@*}
+
           revision_json=$(gcloud run revisions describe "$REVISION" \
             --project "$GCP_PROJECT_ID" \
             --region "$GCP_REGION" \
@@ -178,13 +199,13 @@ jobs:
             echo "::error::Revision ${REVISION} belongs to service '${owner}', not ${BACKEND_SERVICE_NAME}"
             failed=1
           fi
-          if [[ "$spec_image" != "$IMAGE" ]]; then
-            echo "::error::Revision ${REVISION} was not created from the image this workflow deployed"
+          if ! image_reference_accepted "$spec_image" "$image_repository" "$accepted_digests"; then
+            echo "::error::Revision ${REVISION} was not created from the image this workflow deployed (spec digest '${spec_image##*@}')"
             failed=1
           fi
           # status.imageDigest is what Cloud Run actually resolved and runs.
-          if [[ "$resolved_image" != *@* || "${resolved_image##*@}" != "$IMAGE_DIGEST" ]]; then
-            echo "::error::Revision ${REVISION} runs digest '${resolved_image##*@}', expected ${IMAGE_DIGEST}"
+          if ! image_reference_accepted "$resolved_image" "$image_repository" "$accepted_digests"; then
+            echo "::error::Revision ${REVISION} runs digest '${resolved_image##*@}', which is not the published image ${IMAGE_DIGEST} or its ${REVISION_IMAGE_OS}/${REVISION_IMAGE_ARCH} image"
             failed=1
           fi
           if [[ "$ready" != "True" ]]; then
@@ -195,7 +216,7 @@ jobs:
             echo "::error::Refusing to route production traffic; the previous revision keeps serving."
             exit 1
           fi
-          echo "Verified ${REVISION} runs ${IMAGE_DIGEST}"
+          echo "Verified ${REVISION} runs ${resolved_image##*@} from published image ${IMAGE_DIGEST}"
 
       # Never --to-latest: that routes to whichever revision is latest when the
       # command lands, not to the one this run deployed and verified. The
