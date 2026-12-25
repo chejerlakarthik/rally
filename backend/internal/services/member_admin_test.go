@@ -703,3 +703,26 @@ func TestMemberRemovalAndRoleChangeKeepAnApprovedAdmin(t *testing.T) {
 		t.Fatalf("successful transitions = %d; approved admins = %d; err = %v", successes, approvedAdmins, err)
 	}
 }
+
+func TestInviteClaimCannotRestoreRemovedMembership(t *testing.T) {
+	requireDB(t)
+	admin := newUser(t, "admin")
+	promoteAdmin(t, &admin)
+	service := NewUserService("")
+	pendingClaim := invite(t, service, "departing-invite@example.test", "Departing Invite")
+	if _, err := service.RemoveMember(pendingClaim.ID, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The verified callback may already have read the invite before removal.
+	// Even the configured bootstrap address must retain a committed removal.
+	claimed, err := NewUserService(pendingClaim.Email).adoptInvite(pendingClaim, &Auth0Profile{
+		Sub: "auth0|just-claimed", Email: pendingClaim.Email, EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.ID != pendingClaim.ID || claimed.Auth0ID != "auth0|just-claimed" ||
+		claimed.MembershipStatus != models.MembershipRemoved || claimed.Role != models.RolePending {
+		t.Fatalf("claim restored membership or lost identity: %+v", claimed)
+	}
+}

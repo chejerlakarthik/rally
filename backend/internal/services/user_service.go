@@ -123,31 +123,59 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 		return nil, ErrInviteEmailNotVerified
 	}
 
-	existing.Auth0ID = profile.Sub
-	if existing.Name == "" {
-		existing.Name = profile.Name
-	}
-	if existing.ProfilePicture == "" {
-		existing.ProfilePicture = profile.Picture
-	}
-	existing.UpdatedAt = time.Now()
+	var current models.User
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockFinancialTransactions(tx); err != nil {
+			return err
+		}
+		if err := lockAdminRoster(tx); err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&current, "id = ?", existing.ID).Error; err != nil {
+			return err
+		}
+		if current.HasSignedIn() || NormalizeEmail(current.Email) != NormalizeEmail(profile.Email) {
+			return ErrEmailAlreadyLinked
+		}
 
-	if s.adminEmail != "" && existing.Email == NormalizeEmail(s.adminEmail) {
-		existing.Role = models.RoleAdmin
-		existing.MembershipStatus = models.MembershipApproved
-	}
-
-	if err := database.DB.Save(existing).Error; err != nil {
+		current.Auth0ID = profile.Sub
+		if current.Name == "" {
+			current.Name = profile.Name
+		}
+		if current.ProfilePicture == "" {
+			current.ProfilePicture = profile.Picture
+		}
+		current.UpdatedAt = time.Now()
+		fields := map[string]any{"auth0_id": current.Auth0ID, "name": current.Name, "profile_picture": current.ProfilePicture, "updated_at": current.UpdatedAt}
+		if current.MembershipStatus != models.MembershipRemoved && s.adminEmail != "" && current.Email == NormalizeEmail(s.adminEmail) {
+			current.Role = models.RoleAdmin
+			current.MembershipStatus = models.MembershipApproved
+			fields["role"], fields["membership_status"] = current.Role, current.MembershipStatus
+		}
+		if current.IsApproved() {
+			accountID, err := ensurePlayerAccount(tx, current.ID, current.DisplayName())
+			if err != nil {
+				return err
+			}
+			// Claiming changes a unique key. Lock the account before the user
+			// update can upgrade its tuple lock.
+			var account models.Account
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&account, "id = ?", accountID).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&current).Updates(fields).Error; err != nil {
+			return err
+		}
+		if current.IsApproved() {
+			return syncAccountName(tx, &current)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	if existing.IsApproved() {
-		if _, err := NewLedgerService().EnsurePlayerAccount(existing.ID, existing.DisplayName()); err != nil {
-			return nil, err
-		}
-	}
-
-	return existing, nil
+	return &current, nil
 }
 
 // FindByEmail looks a user up by address, case-insensitively, returning
@@ -259,52 +287,45 @@ func (s *UserService) ListPendingJoinRequests() ([]models.User, error) {
 	return users, nil
 }
 
-// ApproveJoinRequest approves a user's membership request
+// ApproveJoinRequest approves a pending user and provisions their account.
 func (s *UserService) ApproveJoinRequest(userID uuid.UUID) (*models.User, error) {
-	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
-		return nil, err
-	}
-
-	if user.MembershipStatus != models.MembershipPending {
-		return nil, errors.New("user is not pending approval")
-	}
-
-	user.MembershipStatus = models.MembershipApproved
-	user.Role = models.RolePlayer
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
-		return nil, err
-	}
-
-	// A member without a ledger account cannot be topped up or charged. Creating
-	// it here means that never has to be checked for at the point of use.
-	if _, err := NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
-		return nil, err
-	}
-
-	return &user, nil
+	return changeMembershipStatus(userID, models.MembershipPending, models.MembershipApproved, "user is not pending approval")
 }
 
-// RejectJoinRequest rejects a user's membership request
+// RejectJoinRequest rejects a pending user's membership request.
 func (s *UserService) RejectJoinRequest(userID uuid.UUID) (*models.User, error) {
+	return changeMembershipStatus(userID, models.MembershipPending, models.MembershipRejected, "user is not pending approval")
+}
+
+func changeMembershipStatus(userID uuid.UUID, from, to models.MembershipStatus, invalidState string) (*models.User, error) {
 	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockFinancialTransactions(tx); err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
+			if from == models.MembershipRemoved && errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMemberNotFound
+			}
+			return err
+		}
+		if user.MembershipStatus != from {
+			return errors.New(invalidState)
+		}
+		user.MembershipStatus, user.UpdatedAt = to, time.Now()
+		fields := map[string]any{"membership_status": user.MembershipStatus, "updated_at": user.UpdatedAt}
+		if to == models.MembershipApproved {
+			user.Role = models.RolePlayer
+			fields["role"] = user.Role
+			if _, err := ensurePlayerAccount(tx, user.ID, user.DisplayName()); err != nil {
+				return err
+			}
+		}
+		return tx.Model(&user).Updates(fields).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	if user.MembershipStatus != models.MembershipPending {
-		return nil, errors.New("user is not pending approval")
-	}
-
-	user.MembershipStatus = models.MembershipRejected
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
-		return nil, err
-	}
-
 	return &user, nil
 }
 
@@ -603,7 +624,8 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		user.MembershipStatus = models.MembershipRemoved
 		user.Role = models.RolePending
 		user.UpdatedAt = time.Now()
-		return tx.Save(&user).Error
+		return tx.Model(&user).Updates(map[string]any{"membership_status": user.MembershipStatus,
+			"role": user.Role, "updated_at": user.UpdatedAt}).Error
 	})
 	if err != nil {
 		return nil, err
@@ -615,27 +637,7 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 // was never deleted, so they come back to the balance they left with — which,
 // removal having required it to be zero, is zero.
 func (s *UserService) ReinstateMember(userID uuid.UUID) (*models.User, error) {
-	user, err := s.getMember(userID)
-	if err != nil {
-		return nil, err
-	}
-
-	if user.MembershipStatus != models.MembershipRemoved {
-		return nil, errors.New("member has not been removed")
-	}
-
-	user.MembershipStatus = models.MembershipApproved
-	user.Role = models.RolePlayer
-	user.UpdatedAt = time.Now()
-	if err := database.DB.Save(user).Error; err != nil {
-		return nil, err
-	}
-
-	if _, err := NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
-		return nil, err
-	}
-
-	return user, nil
+	return changeMembershipStatus(userID, models.MembershipRemoved, models.MembershipApproved, "member has not been removed")
 }
 
 // ListAllMembers returns every user row, newest membership decisions last.
@@ -650,17 +652,6 @@ func (s *UserService) ListAllMembers() ([]models.User, error) {
 }
 
 // --- helpers ---------------------------------------------------------------
-
-func (s *UserService) getMember(userID uuid.UUID) (*models.User, error) {
-	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrMemberNotFound
-		}
-		return nil, err
-	}
-	return &user, nil
-}
 
 const adminRosterLockKey int64 = 724359682
 

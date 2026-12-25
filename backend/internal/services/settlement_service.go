@@ -98,12 +98,13 @@ type StockView struct {
 
 // SettlementPreview is what the form shows, and exactly what settling will post.
 type SettlementPreview struct {
-	HourBands   []BandView           `json:"hour_bands,omitempty"`
-	Fingerprint string               `json:"fingerprint,omitempty"`
-	Bands       map[string]*BandView `json:"bands"`
-	Totals      SettlementTotals     `json:"totals"`
-	Lines       []ChargeLineView     `json:"lines"`
-	StockAfter  StockView            `json:"stock_after"`
+	HourBands         []BandView           `json:"hour_bands,omitempty"`
+	RosterNeedsReview bool                 `json:"roster_needs_review,omitempty"`
+	Fingerprint       string               `json:"fingerprint,omitempty"`
+	Bands             map[string]*BandView `json:"bands"`
+	Totals            SettlementTotals     `json:"totals"`
+	Lines             []ChargeLineView     `json:"lines"`
+	StockAfter        StockView            `json:"stock_after"`
 }
 
 // rates carries the values actually used, after club defaults are applied.
@@ -195,7 +196,6 @@ func defaultSettlementLines(db *gorm.DB, sessionID uuid.UUID, hasExtra bool) ([]
 	var rsvps []models.RSVP
 	if err := db.
 		Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
-		Where("EXISTS (SELECT 1 FROM users WHERE users.id = rsvps.user_id AND users.membership_status = ?)", models.MembershipApproved).
 		Order("rsvp_timestamp ASC").
 		Find(&rsvps).Error; err != nil {
 		return nil, err
@@ -207,7 +207,6 @@ func defaultSettlementLines(db *gorm.DB, sessionID uuid.UUID, hasExtra bool) ([]
 	}
 	var guests []models.GuestRSVP
 	if err := db.Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
-		Where("EXISTS (SELECT 1 FROM users WHERE users.id = guest_rsvps.charged_to_user_id AND users.membership_status = ?)", models.MembershipApproved).
 		Order("rsvp_timestamp ASC, id ASC").Find(&guests).Error; err != nil {
 		return nil, err
 	}
@@ -238,9 +237,16 @@ func (s *SettlementService) Preview(in SettleInput) (*SettlementPreview, error) 
 		}
 	}
 
+	rosterNeedsReview := false
 	if len(lines) > 0 {
 		if err := validateSettlementMembers(database.DB, lines); err != nil {
-			return nil, err
+			domainErr, ok := AsLedgerError(err)
+			if in.Lines != nil || !ok || domainErr.Code != CodeNotSettleable {
+				return nil, err
+			}
+			// Keep historical RSVPs and guest lines in the seed so the admin
+			// can choose which lines to remove or assign to an approved payer.
+			rosterNeedsReview = true
 		}
 	}
 
@@ -252,6 +258,10 @@ func (s *SettlementService) Preview(in SettleInput) (*SettlementPreview, error) 
 	preview, _, err := s.cost(in.SessionID, r, lines, stock, nil)
 	if err != nil {
 		return nil, err
+	}
+	if rosterNeedsReview {
+		preview.RosterNeedsReview = true
+		preview.Fingerprint = ""
 	}
 	return preview, nil
 }

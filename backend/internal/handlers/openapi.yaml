@@ -4506,6 +4506,9 @@ components:
     SettlementPreview:
       type: object
       properties:
+        roster_needs_review:
+          type: boolean
+          description: The default roster includes an ineligible player or payer. The response seeds the editor without a confirmation fingerprint.
         fingerprint: { type: string }
         hour_bands:
           type: array
