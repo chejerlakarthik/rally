@@ -52,7 +52,7 @@ describe('RSVPButton Component', () => {
     render(<RSVPButton onRSVP={handleRSVP} currentStatus="in" />);
 
     const inBtn = screen.getByText("I'm In").closest('button');
-    expect(inBtn).toHaveClass('bg-green-600', 'text-white');
+    expect(inBtn).toHaveClass('bg-green-700', 'text-white');
   });
 
   it('applies active styling for currentStatus "maybe"', () => {
@@ -60,7 +60,7 @@ describe('RSVPButton Component', () => {
     render(<RSVPButton onRSVP={handleRSVP} currentStatus="maybe" />);
 
     const maybeBtn = screen.getByText('Maybe').closest('button');
-    expect(maybeBtn).toHaveClass('bg-amber-500', 'text-white');
+    expect(maybeBtn).toHaveClass('bg-amber-700', 'text-white');
   });
 
   it('applies active styling for currentStatus "out"', () => {
