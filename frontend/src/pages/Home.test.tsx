@@ -39,11 +39,16 @@ describe('Home page', () => {
   });
 
   it('falls back to normal sign-in when browser storage is unavailable', async () => {
-    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    const getItem = vi.fn(() => { throw new Error('denied'); });
+    vi.stubGlobal('sessionStorage', { getItem, setItem: getItem, removeItem: getItem });
     render(<Home />);
 
-    await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
-    getItem.mockRestore();
+    try {
+      await userEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(getItem).toHaveBeenCalled();
     expect(login).toHaveBeenCalledOnce();
     expect(loginWithAccountChoice).not.toHaveBeenCalled();
   });

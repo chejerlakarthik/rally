@@ -77,8 +77,8 @@ export default function PendingApproval() {
     setChecking(true);
     setFailure(null);
     try {
-      // One read per press. Renewing an expired token is the API client's and
-      // the auth context's job; a 401 that still reaches here needs a sign-in.
+      // One read per press. This page does not renew a token itself: a 401
+      // that reaches here is shown as "Sign in again".
       const current = await api.getMe();
       // The router reads the member from the auth context, so a change has to
       // reach it. An approved member then leaves through the redirect below.
