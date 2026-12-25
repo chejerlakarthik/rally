@@ -32,6 +32,7 @@ function TestConsumer() {
     startMemberPreview,
     stopMemberPreview,
     loginForInvitation,
+    loginWithAccountChoice,
     login,
     retryAuth,
     authError,
@@ -50,6 +51,7 @@ function TestConsumer() {
       <button onClick={startMemberPreview}>Preview as member</button>
       <button onClick={stopMemberPreview}>Exit preview</button>
       <button onClick={loginForInvitation}>Invitation sign-in</button>
+      <button onClick={loginWithAccountChoice}>Choose account</button>
     </div>
   );
 }
@@ -69,6 +71,20 @@ describe('AuthContext', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Invitation sign-in' }));
     expect(loginWithRedirect).toHaveBeenCalledWith({
       appState: { returnTo: '/welcome' },
+      authorizationParams: { connection: 'google-oauth2', prompt: 'select_account' },
+    });
+  });
+
+  it('asks Google for the account chooser when a member switches account', async () => {
+    const loginWithRedirect = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(useAuth0).mockReturnValue({
+      isAuthenticated: false, isLoading: false, user: undefined,
+      loginWithRedirect, logout: vi.fn(), getAccessTokenSilently: vi.fn(),
+    } as unknown as ReturnType<typeof useAuth0>);
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose account' }));
+    expect(loginWithRedirect).toHaveBeenCalledWith({
+      appState: { returnTo: '/' },
       authorizationParams: { connection: 'google-oauth2', prompt: 'select_account' },
     });
   });
