@@ -110,13 +110,54 @@ describe('SessionDetail page', () => {
     expect(screen.getByText('Open for RSVP')).toBeInTheDocument();
   });
 
-  it('reports a session that could not be loaded', async () => {
-    vi.mocked(api.getSession).mockRejectedValue(new Error('not found'));
+  it('shows "Session not found" for a 404 reply', async () => {
+    vi.mocked(api.getSession).mockRejectedValue({ isAxiosError: true, response: { status: 404 } });
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     renderPage();
 
     expect(await screen.findByText('Session not found')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Back to Sessions' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a 500 reply', { isAxiosError: true, response: { status: 500 } }],
+    ['a 403 reply', { isAxiosError: true, response: { status: 403 } }],
+    ['no network', new Error('Network Error')],
+  ])('shows a failure with Retry, not "Session not found", for %s', async (_name, failure) => {
+    vi.mocked(api.getSession).mockRejectedValueOnce(failure);
+    vi.mocked(api.getSession).mockResolvedValue({ session: makeSession(), rsvp_summary: makeSummary() } as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    renderPage();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this session.');
+    expect(screen.queryByText('Session not found')).not.toBeInTheDocument();
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Sunday Social')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the loaded session on screen with a notice when a refresh fails', async () => {
+    vi.mocked(api.getSession).mockResolvedValueOnce({ session: makeSession(), rsvp_summary: makeSummary() } as never);
+    vi.mocked(api.getSession).mockRejectedValueOnce(new Error('Network Error'));
+    vi.mocked(api.getSession).mockResolvedValue({ session: makeSession({ title: 'Sunday Social (moved)' }), rsvp_summary: makeSummary() } as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /i'm in/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not refresh this session. The details below may be out of date.');
+    expect(screen.getByText('Sunday Social')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Sunday Social (moved)')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('submits an RSVP and reloads the session', async () => {

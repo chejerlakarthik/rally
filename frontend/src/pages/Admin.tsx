@@ -1,11 +1,13 @@
-import { useEffect, useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Users, Calendar, Check, X, Loader2, MapPin, Save, Building, Megaphone, Send } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
+import { useLoad } from '../hooks/useLoad';
 import { announcementRequest, clearAnnouncementRequest } from '../services/announcement-request';
 import type { TimeFormat, User } from '../types';
 import Avatar from '../components/ui/Avatar';
+import LoadError from '../components/ui/LoadError';
 import { displayName } from '../utils/members';
 
 export default function Admin() {
@@ -13,7 +15,7 @@ export default function Admin() {
   const announcementAttempt = useRef<ReturnType<typeof announcementRequest> | null>(null);
   const publishingAnnouncement = useRef(false);
   const [joinRequests, setJoinRequests] = useState<User[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [requestError, setRequestError] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   // Club settings state
@@ -29,54 +31,39 @@ export default function Admin() {
   const [isSendingAnnouncement, setIsSendingAnnouncement] = useState(false);
   const [announcementMessage, setAnnouncementMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  // Join requests and the settings form are edited locally after the read, so
+  // the read fills that state and reports only whether it succeeded.
+  const load = useLoad(async () => {
+    const [requestsData, clubData] = await Promise.all([
+      api.listJoinRequests(),
+      api.getClub(),
+    ]);
+    setJoinRequests(requestsData);
+    setSavedClubSummary({ name: clubData.name || '', venue_name: clubData.venue_name || '' });
+    setNotificationsPaused(clubData.notifications_paused ?? false);
+    setSavedDeadlineHours(clubData.rsvp_deadline_hours ?? 50);
+    setClubForm({
+      name: clubData.name || '',
+      venue_name: clubData.venue_name || '',
+      venue_address: clubData.venue_address || '',
+      court_number: clubData.court_number ? String(clubData.court_number) : '',
+      time_format: clubData.time_format || '24h',
+      rsvp_deadline_hours: String(clubData.rsvp_deadline_hours ?? 50),
+    });
+    return true;
+  });
+  const isLoading = load.isLoading;
+  const loadFailed = !load.data && !load.isLoading;
 
-  const loadData = async () => {
+  const decideJoinRequest = async (member: User, verb: 'approve' | 'reject') => {
+    setProcessingId(member.id);
+    setRequestError(null);
     try {
-      const [requestsData, clubData] = await Promise.all([
-        api.listJoinRequests(),
-        api.getClub(),
-      ]);
-      setJoinRequests(requestsData);
-      setSavedClubSummary({ name: clubData.name || '', venue_name: clubData.venue_name || '' });
-      setNotificationsPaused(clubData.notifications_paused ?? false);
-      setSavedDeadlineHours(clubData.rsvp_deadline_hours ?? 50);
-      setClubForm({
-        name: clubData.name || '',
-        venue_name: clubData.venue_name || '',
-        venue_address: clubData.venue_address || '',
-        court_number: clubData.court_number ? String(clubData.court_number) : '',
-        time_format: clubData.time_format || '24h',
-        rsvp_deadline_hours: String(clubData.rsvp_deadline_hours ?? 50),
-      });
+      await (verb === 'approve' ? api.approveJoinRequest(member.id) : api.rejectJoinRequest(member.id));
+      setJoinRequests(prev => prev.filter(u => u.id !== member.id));
     } catch (error) {
-      console.error('Failed to load data:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleApprove = async (userId: string) => {
-    setProcessingId(userId);
-    try {
-      await api.approveJoinRequest(userId);
-      setJoinRequests(prev => prev.filter(u => u.id !== userId));
-    } catch (error) {
-      console.error('Failed to approve:', error);
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const handleReject = async (userId: string) => {
-    setProcessingId(userId);
-    try {
-      await api.rejectJoinRequest(userId);
-      setJoinRequests(prev => prev.filter(u => u.id !== userId));
-    } catch (error) {
-      console.error('Failed to reject:', error);
+      console.error(`Failed to ${verb}:`, error);
+      setRequestError(`Could not ${verb} ${displayName(member)}. Please try again.`);
     } finally {
       setProcessingId(null);
     }
@@ -154,15 +141,21 @@ export default function Admin() {
         <h2 id="join-requests-heading" className="font-semibold text-slate-900 mb-4 flex items-center gap-2">
           <Users className="w-5 h-5 text-primary-600" />
           Join Requests
-          <span className="text-sm font-normal text-slate-500">
-            ({joinRequests.length} pending)
-          </span>
+          {!!load.data && (
+            <span className="text-sm font-normal text-slate-500">
+              ({joinRequests.length} pending)
+            </span>
+          )}
         </h2>
+
+        {requestError && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{requestError}</p>}
 
         {isLoading ? (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
           </div>
+        ) : loadFailed ? (
+          <LoadError variant="notice" message="Could not load join requests and club settings." onRetry={load.reload} />
         ) : joinRequests.length === 0 ? (
           <div className="text-sm text-slate-500">
             <p>No pending join requests</p>
@@ -184,7 +177,7 @@ export default function Admin() {
 
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => handleApprove(user.id)}
+                    onClick={() => decideJoinRequest(user, 'approve')}
                     disabled={processingId === user.id}
                     className="min-h-11 min-w-11 flex items-center justify-center p-2 bg-green-100 text-green-700 rounded-lg hover:bg-green-200 transition-colors disabled:opacity-50"
                     aria-label={`Approve ${displayName(user)}`}
@@ -196,7 +189,7 @@ export default function Admin() {
                     )}
                   </button>
                   <button
-                    onClick={() => handleReject(user.id)}
+                    onClick={() => decideJoinRequest(user, 'reject')}
                     disabled={processingId === user.id}
                     className="min-h-11 min-w-11 flex items-center justify-center p-2 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 transition-colors disabled:opacity-50"
                     aria-label={`Reject ${displayName(user)}`}
@@ -218,7 +211,7 @@ export default function Admin() {
       {/* Club Settings */}
       <section className="card p-4 sm:p-6" aria-labelledby="club-settings-heading">
         <h2 id="club-settings-heading" className="flex items-center gap-2 font-semibold text-slate-900"><Building className="h-5 w-5 text-primary-700" aria-hidden="true" />Club settings</h2>
-        <p className="mt-2 text-sm text-slate-600">{isLoading ? 'Loading club settings…' : [savedClubSummary.name, savedClubSummary.venue_name].filter(Boolean).join(' · ')}</p>
+        <p className="mt-2 text-sm text-slate-600">{isLoading ? 'Loading club settings…' : loadFailed ? 'Club settings could not be loaded.' : [savedClubSummary.name, savedClubSummary.venue_name].filter(Boolean).join(' · ')}</p>
         <details className="mt-3">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600">Edit club settings</summary>
         <div className="mt-3 space-y-4">
@@ -303,7 +296,7 @@ export default function Admin() {
             <input id="club-rsvp-hours" type="number" min="0" max="8760" step="1"
               value={clubForm.rsvp_deadline_hours}
               onChange={(e) => setClubForm({ ...clubForm, rsvp_deadline_hours: e.target.value })}
-              aria-describedby="club-rsvp-help" disabled={isLoading || isSavingClub}
+              aria-describedby="club-rsvp-help" disabled={isLoading || loadFailed || isSavingClub}
               className="w-full rounded-lg border border-slate-300 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-primary-500" />
             <p id="club-rsvp-help" className="mt-2 text-sm text-slate-600">
               Changing this value replaces the RSVP deadlines for all future sessions, including custom deadlines.
@@ -315,7 +308,7 @@ export default function Admin() {
 
           <button
             onClick={handleSaveClub}
-            disabled={isLoading || isSavingClub}
+            disabled={isLoading || loadFailed || isSavingClub}
             className="bg-primary-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-primary-700 transition-colors disabled:opacity-50 flex items-center gap-2"
           >
             {isSavingClub ? (
