@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { api } from '../services/api';
-import type { AmendPreview, AmendSeed, PlayerBalance, SharedExpenseInput, SharedExpensePreview, SplitMethod, User } from '../types';
+import type { AmendPreview, AmendSeed, PlayerBalance, SharedExpenseInput, SharedExpensePreview, SplitMethod, AdminMember } from '../types';
 import { centsToInput, formatCents, parseDollarsToCents } from '../components/money/format';
 import { assistantError, assistantErrorCode } from '../components/assistant/errors';
 import AmendChanges from '../components/money/AmendChanges';
@@ -93,7 +93,7 @@ export default function AdminSharedExpense({ amend }: { amend?: ExpenseAmend } =
     // An amend may keep members removed since. The admin roll names them, so
     // they are listed after the current members and can stay on the bill.
     const load = amend
-      ? Promise.all([api.listBalances(), api.adminListMembers().catch((): User[] => [])]).then(([balances, roster]) => {
+      ? Promise.all([api.listBalances(), api.adminListMembers().catch((): AdminMember[] => [])]).then(([balances, roster]) => {
         const recorded = amend.seed.input;
         const needed = [...recorded.participants.map((p) => p.user_id), ...(recorded.payer_user_id ? [recorded.payer_user_id] : [])];
         const missing = [...new Set(needed)].filter((id) => !balances.some((m) => m.user_id === id));

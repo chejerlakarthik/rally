@@ -16,9 +16,9 @@ Updated 24 December 2026 (Australia/Sydney).
 
 ## Follow-up scope
 
-- [ ] Decide the reviewed top-up correction workflow.
-- [ ] Decide how to complete the remaining ledger type filters.
-- [ ] Decide whether withdrawals and opening balances need browser workflows.
+- [x] Add reviewed native top-up amendments and reversals.
+- [x] Add Sessions and Shared expenses filters beside All and Top-ups.
+- [x] Document [operator workflows](money-operator-workflows.md) for withdrawals and opening balances.
 
 See the [money status and historical task plan](../specs/014-member-transaction-corrections/tasks.md).
 Hosted delivery activation and real-device receipt are operational checks.

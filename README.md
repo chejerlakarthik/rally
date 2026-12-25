@@ -241,7 +241,8 @@ gh pr merge <number> --squash --auto
 The API serves interactive [OpenAPI documentation](https://rally-club-api-ef7go5yk7q-ts.a.run.app/api/openapi).
 For local development, open `/api/openapi` on the backend. The
 [published specification](backend/internal/handlers/openapi.yaml) lists authentication
-requirements and response contracts.
+requirements and response contracts. See [money operator workflows](docs/money-operator-workflows.md)
+for withdrawals and opening balances.
 
 ---
 

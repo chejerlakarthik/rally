@@ -218,7 +218,9 @@ describe('AdminSettlement', () => {
 
     await user.click(screen.getByRole('button', { name: 'Record' }));
 
-    await waitFor(() => expect(api.recordShuttlePurchase).toHaveBeenCalledWith(12, 5000, expect.any(String)));
+    await waitFor(() => expect(api.recordShuttlePurchase).toHaveBeenCalledWith(
+      12, 5000, 'Recorded while settling', undefined, expect.stringMatching(/^[0-9a-f-]{36}$/)
+    ));
     await waitFor(() =>
       expect(screen.queryByText(/uses 10 shuttles but stock holds 3/)).not.toBeInTheDocument()
     );

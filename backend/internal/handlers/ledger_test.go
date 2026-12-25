@@ -36,6 +36,7 @@ func topup(t *testing.T, h *harness, admin, user *models.User, cents int64) stri
 		ID string `json:"id"`
 	}
 	h.as(admin).post("/api/admin/transactions/topup", map[string]any{
+		"request_id":   uuid.NewString(),
 		"user_id":      user.ID.String(),
 		"amount_cents": cents,
 		"description":  "Bank transfer",
@@ -128,11 +129,13 @@ func TestRecordTopupRejectsBadInput(t *testing.T) {
 	player := makePlayer(t)
 
 	h.as(admin).post("/api/admin/transactions/topup", map[string]any{
+		"request_id":   uuid.NewString(),
 		"user_id":      "not-a-uuid",
 		"amount_cents": 5000,
 	}).expect(http.StatusBadRequest)
 
 	h.as(admin).post("/api/admin/transactions/topup", map[string]any{
+		"request_id":   uuid.NewString(),
 		"user_id":      player.ID.String(),
 		"amount_cents": 5000,
 		"occurred_at":  "last Tuesday",
@@ -147,7 +150,9 @@ func TestReverseTransactionRefusesKindsWithoutAHandler(t *testing.T) {
 	admin := makeAdmin(t)
 	player := makePlayer(t)
 
-	id := topup(t, h, admin, player, 5000)
+	var withdrawal models.Transaction
+	h.as(admin).post("/api/admin/transactions/withdrawal", map[string]any{"request_id": uuid.NewString(), "user_id": player.ID, "amount_cents": 5000}).expect(http.StatusCreated).decode(&withdrawal)
+	id := withdrawal.ID
 	path := fmt.Sprintf("/api/admin/transactions/%s/reverse", id)
 
 	body := h.as(admin).post(path, map[string]any{"reason": "wrong player", "request_id": uuid.NewString()}).
@@ -206,11 +211,11 @@ func TestAssetPurchasesMoveNoPlayerBalance(t *testing.T) {
 	topup(t, h, admin, player, 20000)
 
 	h.as(admin).post("/api/admin/transactions/court-credit", map[string]any{
-		"amount_cents": 10000, "description": "venue top-up",
+		"request_id": uuid.NewString(), "amount_cents": 10000, "description": "venue top-up",
 	}).expect(http.StatusCreated)
 
 	h.as(admin).post("/api/admin/transactions/shuttle-purchase", map[string]any{
-		"units": 12, "amount_cents": 5000, "description": "1 tube",
+		"request_id": uuid.NewString(), "units": 12, "amount_cents": 5000, "description": "1 tube",
 	}).expect(http.StatusCreated)
 
 	var position struct {
@@ -304,7 +309,7 @@ func TestPersonalSpendOnlyReturnsSignedInMembersCharges(t *testing.T) {
 	h := newHarness(t)
 	admin, player := makeAdmin(t), makePlayer(t)
 	session := pastSession(t, h, admin)
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 	var spend services.PersonalSpend

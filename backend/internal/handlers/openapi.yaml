@@ -84,7 +84,7 @@ paths:
                 type: object
                 required: [user, is_new]
                 properties:
-                  user: { $ref: "#/components/schemas/User" }
+                  user: { $ref: "#/components/schemas/MemberDetail" }
                   is_new: { type: boolean }
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -109,7 +109,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "401":
           $ref: "#/components/responses/Unauthorized"
     put:
@@ -128,7 +128,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/MemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -138,7 +138,7 @@ paths:
     get:
       tags: [Users]
       summary: List approved club members
-      description: Requires approved membership.
+      description: Requires approved membership. Returns the public member shape, with no contact data.
       operationId: listMembers
       responses:
         "200":
@@ -148,7 +148,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/RosterMember"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -677,7 +677,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/AdminMemberDetail"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -696,7 +696,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -717,7 +717,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -742,7 +742,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/User"
+                  $ref: "#/components/schemas/AdminMember"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -774,7 +774,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -809,7 +809,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -840,7 +840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1005,7 +1005,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1020,6 +1020,11 @@ paths:
       tags: ["Admin: Members"]
       summary: Update a user's role
       operationId: updateUserRole
+      description: >-
+        Refused with 400 when the change would leave the club with no approved
+        admin, or when it would give the admin role to a member whose membership
+        is not approved. The member-edit route applies the same rules to its
+        role field.
       parameters:
         - $ref: "#/components/parameters/UserId"
       requestBody:
@@ -1034,7 +1039,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/AdminMemberDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1543,7 +1548,7 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1570,17 +1575,16 @@ paths:
   /accounts/activity:
     get:
       tags: [Ledger]
-      summary: Ledger activities with complete game splits
+      summary: Ledger activities and correction history
       description: >
-        One expandable activity per game. Imported regular and extra-hour rows on
-        the same play date form one game. Native settlement transactions stay
-        distinct. Mine selects games the caller participated in while retaining
-        every account share. Grouping happens before paging. Non-game account
-        entries keep their full running balances. The total counts activities.
+        Related native top-up, settlement and shared expense transactions form
+        one activity per chain. Imported regular and extra-hour rows on the same
+        play date form one game. Grouping precedes member and type filters and paging.
+        A reversal follows its original transaction type. Balances use full history.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [mine, all], default: mine } }
-        - { name: type, in: query, schema: { type: string, enum: [all, topup], default: all } }
+        - { name: type, in: query, schema: { type: string, enum: [all, session, topup, shared_expense], default: all } }
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
@@ -1608,7 +1612,10 @@ paths:
     post:
       tags: [Ledger]
       summary: Record money a member paid into the club
-      description: Bank up, that member up. The club now holds their money and owes them its value.
+      description: >
+        Bank up, that member up. The club now holds their money and owes them its value.
+        `request_id` makes the create safe to retry: send the same ID again after a
+        lost reply and the original transaction is returned with 201, not posted twice.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1623,6 +1630,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/SubmissionConflict"
 
   /admin/transactions/withdrawal:
     post:
@@ -1642,6 +1651,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/SubmissionConflict"
 
   /admin/balance-corrections:
     post:
@@ -1789,6 +1800,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/SubmissionConflict"
 
   /admin/transactions/shuttle-purchase:
     post:
@@ -1811,6 +1824,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/SubmissionConflict"
 
   /admin/transactions/opening-balances:
     post:
@@ -1837,12 +1852,12 @@ paths:
   /admin/transactions/{id}/reverse:
     post:
       tags: [Ledger]
-      summary: Reverse a session settlement or shared expense
+      summary: Reverse a settlement, shared expense or native top-up
       description: >
         Posts the exact negation of the current version, dated at the original's
-        occurred_at, with the reason stored as correction_reason. Only session
-        settlements and shared expenses have a handler; every other kind is refused
-        with not_correctable, as is a reversal. A session settlement goes through the
+        occurred_at, with the reason stored as correction_reason. Session
+        settlements, shared expenses and native top-ups are supported. A top-up
+        requires a fresh preview obtained with topup_reversal set to true. A session settlement goes through the
         settlement reversal path and leaves the session awaiting settlement. Runs as a
         reviewed money operation (action reverse_transaction): a retry with the same
         request_id and contents returns the first reversal. Plain reversal keeps its
@@ -1860,18 +1875,19 @@ paths:
               properties:
                 reason: { type: string, minLength: 1, maxLength: 1000, description: Trimmed; no control characters except newlines. }
                 request_id: { type: string, format: uuid }
+                expected_fingerprint: { type: string, description: Required for a reviewed native top-up reversal. }
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
         "400":
-          description: reason_required or invalid_input.
+          description: reason_required or invalid_input, or bad_request when the body is empty or is not exactly one valid JSON object.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: not_current (already amended or reversed) or request_conflict.
+          description: not_current (already amended or reversed), stale_preview or request_conflict.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -1939,7 +1955,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AmendResult" }
         "400":
-          description: reason_required or invalid_input.
+          description: reason_required or invalid_input, or bad_request when the body is empty or is not exactly one valid JSON object.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -2342,10 +2358,24 @@ paths:
       description: >
         Newest first. A finished session nobody has costed still appears, marked
         unsettled — it is exactly what the admin needs reminding about.
+        Rows are ordered by end time, then by session id, so the order is total
+        and consecutive pages neither repeat nor skip a session.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - name: from
+          in: query
+          description: >
+            First play date to include, as a Sydney calendar day. Inclusive.
+            Omit or leave empty for no lower limit.
+          schema: { type: string, format: date, example: "2026-07-01" }
+        - name: to
+          in: query
+          description: >
+            Last play date to include, as a Sydney calendar day. Inclusive.
+            Omit or leave empty for no upper limit. Must not be before `from`.
+          schema: { type: string, format: date, example: "2026-09-30" }
       responses:
         "200":
           description: Past sessions
@@ -2360,6 +2390,12 @@ paths:
                       $ref: "#/components/schemas/PastSession"
                   total:
                     type: integer
+                    description: Sessions that match the filters, across all pages.
+        "400":
+          description: A date is not YYYY-MM-DD, or `from` is after `to`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -2416,6 +2452,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SettlementPreview"
+        "400":
+          description: >
+            bad_request: the body is broken JSON, has a field of the wrong type,
+            or has content after the JSON value. A request with no body is valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "422":
           $ref: "#/components/responses/LedgerUnprocessable"
         "403":
@@ -2429,15 +2472,23 @@ paths:
         Draws the court cost from credit, the shuttles from stock, and charges
         each participant — in one atomic operation. Never touches the bank: that
         cash moved when members topped up and when the club bought credit and
-        shuttles. Refused if the session is already settled.
+        shuttles. Refused if the session is already settled. The body is the
+        previewed request plus expected_preview, the fingerprint that preview
+        returned. Under the session and account locks the server costs the
+        session again and rejects a fingerprint that no longer matches with 409
+        preview_changed. A rejected request writes nothing.
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SettlementRequest"
+              allOf:
+                - $ref: "#/components/schemas/SettlementRequest"
+                - type: object
+                  required: [expected_preview]
       responses:
         "201":
           description: Settled
@@ -2445,6 +2496,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SettlementPreview"
+        "400":
+          description: >
+            bad_request: the body is empty, is broken JSON, has a field of the
+            wrong type, or has content after the JSON value. preview_required:
+            expected_preview is missing or is not 64 lowercase hex characters.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "409":
           $ref: "#/components/responses/LedgerConflict"
         "422":
@@ -2468,6 +2527,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2478,6 +2538,14 @@ paths:
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
+        "400":
+          description: >
+            reason_required, or bad_request when the body is empty, is broken
+            JSON, has a field of the wrong type, or has content after the JSON
+            value. Nothing is posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "409":
           $ref: "#/components/responses/LedgerConflict"
         "403":
@@ -2858,6 +2926,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Transaction"
+    SubmissionConflict:
+      description: >
+        `request_conflict`: this `request_id` was already used, by another admin or
+        for different contents. Nothing was posted. Use a new ID for a new submission.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LedgerError"
     LedgerConflict:
       description: >
         The request conflicts with what has already happened — the session is
@@ -3221,12 +3297,42 @@ components:
 
     User:
       type: object
+      description: >
+        The public member shape: what one approved member may see of another.
+        Every member nested in a session, RSVP, guest or announcement has this
+        shape. It carries no email, phone number or identity-provider subject.
       properties:
         id:
           type: string
           format: uuid
-        auth0_id:
+        name:
           type: string
+          description: Full name. Score entry uses it to tell apart two members who share a first name.
+        nickname:
+          type: string
+          description: >
+            What the club calls this member, chosen by them or corrected by an
+            admin. When it is empty the display name falls back to the member's
+            first name.
+        display_name:
+          type: string
+          description: >
+            The name to show: the nickname, otherwise the first name, otherwise
+            "Member". Computed by the server and never an email address.
+        profile_picture:
+          type: string
+
+    MemberDetail:
+      type: object
+      description: >
+        The full member record, contact data included. Returned only for the
+        caller's own record (`/users/me`, `/auth/callback`) and by admin member
+        management. The identity-provider subject is never returned;
+        `has_signed_in` carries the one fact a screen needs from it.
+      properties:
+        id:
+          type: string
+          format: uuid
         email:
           type: string
           format: email
@@ -3234,16 +3340,8 @@ components:
           type: string
         nickname:
           type: string
-          description: >
-            What the club calls this member, chosen by them or corrected by an
-            admin. Displayed in place of `name` wherever it is set — member
-            lists, RSVPs, balances and settlement breakdowns. When it is empty
-            the display name falls back to the member's first name, so this
-            being blank does not mean they show up under their full legal name.
-        push_device_count:
-          type: integer
-          minimum: 0
-          description: Present on admin member-list summaries. Number of registered push devices; does not establish current browser permission or delivery. Zero means no registered devices.
+        display_name:
+          type: string
         profile_picture:
           type: string
         phone_number:
@@ -3260,12 +3358,53 @@ components:
             `removed` is a member an admin has taken out of the club. The row is
             never deleted: RSVPs, ledger entries and settlements reference it,
             and the ledger is append-only.
+        has_signed_in:
+          type: boolean
+          description: False for a member an admin added who has not signed in yet. Their email can still be corrected.
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+
+    RosterMember:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          properties:
+            membership_status:
+              type: string
+              enum: [approved]
+              deprecated: true
+              description: >
+                Always `approved`. Present on the roster only, for clients older
+                than the KAR-15 release, and will be removed.
+
+    AdminMemberDetail:
+      allOf:
+        - $ref: "#/components/schemas/MemberDetail"
+        - type: object
+          properties:
+            auth0_id:
+              type: string
+              enum: ["", "invite:pending"]
+              deprecated: true
+              description: >
+                Never the identity-provider subject. `invite:pending` when the
+                member has not signed in, otherwise empty. Present for clients
+                older than the KAR-15 release, and will be removed. Read
+                `has_signed_in`.
+
+    AdminMember:
+      allOf:
+        - $ref: "#/components/schemas/AdminMemberDetail"
+        - type: object
+          properties:
+            push_device_count:
+              type: integer
+              minimum: 0
+              description: Number of registered push devices; does not establish current browser permission or delivery. Zero means no registered devices.
 
     Session:
       type: object
@@ -3977,9 +4116,9 @@ components:
       type: object
       required: [id, occurred_at]
       description: >
-        One member movement, one game, or one shared expense. A settlement or shared
-        expense chain (the original, its replacements and their reversals) is one
-        activity at its current version; its reversals are not listed separately.
+        One member movement, one game, or one shared expense. A native top-up,
+        settlement, or shared expense chain normally appears at its current version,
+        with earlier versions and inverses retained in history.
       oneOf:
         - required: [entry]
         - required: [game]
@@ -3989,6 +4128,9 @@ components:
         occurred_at: { type: string, format: date-time, description: Last accounting posting for this activity }
         entry:
           $ref: "#/components/schemas/LedgerEntryView"
+        topup_history:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerHistoryItem" }
         game:
           $ref: "#/components/schemas/LedgerGameView"
         expense:
@@ -4080,16 +4222,28 @@ components:
         reason: { type: string }
         old_total_cents: { type: integer, format: int64 }
         new_total_cents: { type: integer, format: int64, description: Absent for a reversal. }
+        topup_before: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_after: { $ref: "#/components/schemas/TopupHistoryVersion" }
+        topup_reversal_id: { type: string, format: uuid }
         changes:
           type: array
           description: Only members whose amount changed.
           items: { $ref: "#/components/schemas/AmendChange" }
 
+    TopupHistoryVersion:
+      type: object
+      required: [transaction_id, occurred_at, description]
+      properties:
+        transaction_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        description: { type: string }
+
     AmendChange:
       type: object
       description: >
         One member's amount on the old and new version: their charge (guests
-        included) for a settlement, their share for a shared expense. The paid fields
+        included) for a settlement, their share for a shared expense, or their credit
+        for a top-up. The paid fields
         carry a shared expense payer's outlay. A missing member counts as zero.
       properties:
         user_id: { type: string, format: uuid }
@@ -4107,10 +4261,19 @@ components:
         shuttle_units: { type: integer }
         shuttle_value_cents: { type: integer, format: int64 }
 
+    TopupFields:
+      type: object
+      required: [user_id, amount_cents, occurred_on]
+      properties:
+        user_id: { type: string, format: uuid }
+        amount_cents: { type: integer, format: int64, minimum: 1 }
+        occurred_on: { type: string, format: date, description: Sydney date }
+        description: { type: string, maxLength: 1000 }
+
     AmendSeed:
       type: object
       properties:
-        kind: { type: string, enum: [session_settlement, shared_expense] }
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
         transaction_id: { type: string, format: uuid }
         actionable: { type: boolean }
         settlement:
@@ -4120,6 +4283,11 @@ components:
             session_title: { type: string }
             settlement_id: { type: string, format: uuid }
             input: { $ref: "#/components/schemas/SettlementRequest" }
+        topup:
+          type: object
+          properties:
+            input: { $ref: "#/components/schemas/TopupFields" }
+            member_name: { type: string }
         expense:
           type: object
           properties:
@@ -4129,9 +4297,11 @@ components:
     AmendRequest:
       type: object
       description: >
-        Send settlement for a session settlement and expense for a shared expense.
+        Send settlement for a session settlement, expense for a shared expense, or topup for a native top-up.
         Omitted settlement rates and lines fall back to the version being amended.
       properties:
+        topup: { $ref: "#/components/schemas/TopupFields" }
+        topup_reversal: { type: boolean, description: Preview the exact inverse instead of supplying replacement inputs. }
         settlement: { $ref: "#/components/schemas/SettlementRequest" }
         expense: { $ref: "#/components/schemas/SharedExpenseInput" }
         reason: { type: string, minLength: 1, maxLength: 1000, description: Required to confirm. }
@@ -4141,7 +4311,7 @@ components:
     AmendPreview:
       type: object
       properties:
-        kind: { type: string, enum: [session_settlement, shared_expense] }
+        kind: { type: string, enum: [session_settlement, shared_expense, player_topup] }
         transaction_id: { type: string, format: uuid }
         fingerprint: { type: string }
         title: { type: string }
@@ -4156,6 +4326,16 @@ components:
           properties:
             before: { $ref: "#/components/schemas/AmendAssets" }
             after: { $ref: "#/components/schemas/AmendAssets" }
+        topup_balances:
+          type: array
+          items:
+            type: object
+            required: [user_id, member_name, before_cents, after_cents]
+            properties:
+              user_id: { type: string, format: uuid }
+              member_name: { type: string }
+              before_cents: { type: integer, format: int64 }
+              after_cents: { type: integer, format: int64 }
         settlement_preview: { $ref: "#/components/schemas/SettlementPreview" }
         expense_preview: { $ref: "#/components/schemas/SharedExpensePreview" }
 
@@ -4192,8 +4372,15 @@ components:
 
     CashRequest:
       type: object
-      required: [user_id, amount_cents]
+      required: [request_id, user_id, amount_cents]
       properties:
+        request_id:
+          type: string
+          format: uuid
+          description: >
+            Submission key, minted by the client once per submission and resent
+            unchanged on a retry. An identical retry returns the original transaction.
+            The same ID with different contents is refused with 409 `request_conflict`.
         user_id: { type: string, format: uuid }
         amount_cents: { type: integer, format: int64, minimum: 1 }
         occurred_at: { type: string, format: date-time }
@@ -4216,8 +4403,15 @@ components:
 
     AssetPurchaseRequest:
       type: object
-      required: [amount_cents]
+      required: [request_id, amount_cents]
       properties:
+        request_id:
+          type: string
+          format: uuid
+          description: >
+            Submission key, minted by the client once per submission and resent
+            unchanged on a retry. An identical retry returns the original transaction.
+            The same ID with different contents is refused with 409 `request_conflict`.
         amount_cents: { type: integer, format: int64, minimum: 1 }
         units:
           type: integer
@@ -4382,7 +4576,7 @@ components:
         shuttles_per_hour: { type: number }
         per_hour: { type: boolean, description: Split by individual hour. Use this for the default RSVP preview. }
         actual_shuttles: { type: integer, minimum: 0, maximum: 200, description: Count for the whole session. Omit to estimate from the hourly rate. }
-        expected_preview: { type: string, description: Fingerprint of the preview approved by the admin. }
+        expected_preview: { type: string, pattern: "^[0-9a-f]{64}$", description: Fingerprint of the preview approved by the admin. Required to settle and ignored by preview. }
         lines:
           type: array
           items:

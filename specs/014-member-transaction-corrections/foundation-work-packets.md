@@ -2,7 +2,8 @@
 
 Refined 2026-11-02 against main `be5507e` (#104–#109). This is planning only.
 T007 is implemented in [PR #110](https://github.com/karthik-chejerla-hai/weekday-masters/pull/110)
-and must merge before code work on these packets begins. No packet below is complete.
+and merged before code work on these packets began. F001 is implemented and locally
+validated; its PR must merge before F002 begins. F002–F014 remain pending.
 
 T008–T014 remain stable tracking milestones for historical requirement references.
 F001–F014 are the smaller execution units. They are not added to the 60-milestone
@@ -61,8 +62,8 @@ numbers. This planning PR contains no application implementation.
 
 ## Execution checklist and dependencies
 
-- [ ] F001 Prevent profile refreshes from restoring stale role/status in backend/internal/services/user_service.go and user_service_test.go.
-- [ ] F002 Serialize last-admin and membership transitions in backend/internal/services/user_service.go and user_service_test.go.
+- [x] F001 Prevent profile refreshes from restoring stale role/status in backend/internal/services/user_service.go and user_service_test.go.
+- [ ] F002 Serialize last-admin and membership transitions in backend/internal/services/user_service.go and user_service_test.go. Partly delivered by KAR-12: see the [status note](#f002).
 - [ ] F003 Freeze the target member before normal RSVP creation/update in backend/internal/services/rsvp_service.go and rsvp_service_test.go.
 - [ ] F004 Extract caller-transaction RSVP deletion/promotion effects in backend/internal/services/rsvp_service.go and rsvp_service_test.go.
 - [ ] F005 Freeze initial-settlement membership before session locks in backend/internal/services/settlement_service.go and settlement_service_test.go.
@@ -94,6 +95,8 @@ obligation has shipped and passed its checks. Do not count a packet twice.
 
 <a id="f001"></a>
 ## F001 — Profile field ownership
+
+Implementation and PostgreSQL regression evidence: [f001-profile-field-ownership.md](f001-profile-field-ownership.md).
 
 **Outcome:** cosmetic/profile writes cannot overwrite a newer role or membership
 status. **Depends:** merged #110. **Owner:** Luna implementation is reasonable;
@@ -172,6 +175,32 @@ invite-claim-versus-existing-settlement regression on PostgreSQL 16, before F005
 covering the auth0_id lock upgrade and retained account identity. No RSVP atomicity
 refactor yet.
 **Check:** F002 service tests plus existing registration/invitation/membership tests.
+
+**Status (KAR-12, 2026-12-24): partly delivered.** Done:
+- Advisory guard 724359682 (`lockAdminRoster`), taken after table intent and before
+  the user lock by UpdateUserRole, UpdateMemberDetails role edits and RemoveMember.
+  Both role routes share `roleChange` (last-admin guard, approved-only promotion)
+  inside `changeMemberFields`. The admin count runs through the transaction.
+- No user write saves a whole row. ApproveJoinRequest, RejectJoinRequest,
+  ReinstateMember and adoptInvite each issue one conditional update of their own
+  columns (`writeMemberColumns`): approve and reject only while still pending,
+  reinstate only while still removed, adoption only while the invite placeholder
+  read is still on the row. A stale decision is refused and a second claim gets
+  ErrEmailAlreadyLinked. Adoption writes role/status only in the ADMIN_EMAIL branch.
+  None of the four can act on an approved admin, so none takes the guard.
+- Tests: `TestFoundationF002...` in backend/internal/services/admin_roster_guard_test.go
+  and backend/internal/handlers/last_admin_test.go. Operator recovery is in DEPLOY.md,
+  "Recover a club with no admin".
+
+Still open:
+- Account creation for approval, reinstatement and adoption still runs after the
+  status write, outside its transaction (no caller-tx account-ensure helper yet).
+- Adoption does not take table intent or lock the player account before its
+  auth0_id update. It holds no other lock during that single statement, but the
+  invite-claim-versus-settlement regression on PostgreSQL 16 is not written.
+- Adoption decides the ADMIN_EMAIL branch from the email it read, not from a
+  locked row.
+- RemoveMember's balance read and RSVP release remain F006.
 
 <a id="f003"></a>
 ## F003 — Normal RSVP target membership lock

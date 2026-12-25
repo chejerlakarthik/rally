@@ -1,5 +1,6 @@
+import type { Page } from '@playwright/test';
 import { test, expect, detail, json, member, NOW, session } from './support/fixtures';
-import type { RSVP, SelectableRSVPStatus } from '../src/types';
+import type { PastSession, RSVP, SelectableRSVPStatus } from '../src/types';
 
 for (const full of [false, true]) {
   test(full ? 'full session joins waitlist and retains queue position' : 'member joins and leaves a session, including after reload', async ({ page }) => {
@@ -140,4 +141,178 @@ test('upcoming attendance is labelled and results remain a secondary keyboard li
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL('/sessions/session-1/games');
+});
+
+// A failed read is logged, and the app reports browser errors to the API.
+const acceptTelemetry = (page: Page) => page.route('**/api/telemetry/browser-logs', route => route.fulfill({ status: 204 }));
+
+test('a failed schedule read shows a failure with Retry, not an empty schedule', async ({ page }) => {
+  await acceptTelemetry(page);
+  let failing = true;
+  await page.route('**/api/sessions', route => failing
+    ? json(route, { error: 'Internal server error' }, 500)
+    : json(route, [session]));
+  for (const [path, message, empty] of [
+    ['/dashboard', 'Could not load upcoming games.', 'No upcoming games'],
+    ['/sessions', 'Could not load upcoming sessions.', 'No upcoming sessions scheduled'],
+  ]) {
+    failing = true;
+    await page.goto(path);
+    await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
+    await expect(page.getByText(empty)).toHaveCount(0);
+    failing = false;
+    const retry = page.getByRole('button', { name: 'Retry' });
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('link', { name: 'Friday badminton, Friday, 16 October 2026', exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  }
+});
+
+test('a service failure on a session is not reported as a missing session', async ({ page }) => {
+  await acceptTelemetry(page);
+  let failing = true;
+  await page.route('**/api/sessions/session-1', route => failing
+    ? json(route, { error: 'Internal server error' }, 500)
+    : json(route, detail()));
+  await page.goto('/sessions/session-1');
+  await expect(page.getByRole('alert')).toContainText('Could not load this session.');
+  await expect(page.getByText('Session not found')).toHaveCount(0);
+  failing = false;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('heading', { name: 'Friday badminton' })).toBeVisible();
+});
+
+for (const failed of [false, true]) {
+  test(`${failed ? 'failed' : 'empty'} session history is read once until the member retries`, async ({ page }) => {
+    await acceptTelemetry(page);
+    let reads = 0;
+    await page.route('**/api/sessions/history?*', route => {
+      reads += 1;
+      return failed ? json(route, { error: 'Internal server error' }, 500) : json(route, { items: [], total: 0 });
+    });
+    await page.goto('/sessions');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByText(failed ? 'Could not load session history.' : 'No sessions have been played yet')).toBeVisible();
+    // Long enough for the old request loop to make many more reads.
+    await page.clock.runFor(2_000);
+    await page.waitForTimeout(500);
+    expect(reads).toBe(1);
+    if (failed) {
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await expect.poll(() => reads).toBe(2);
+    }
+  });
+}
+
+const pastSessions = (count: number, prefix = 'Past game'): PastSession[] => Array.from({ length: count }, (_, i) => ({
+  session_id: `past-${i + 1}`, title: `${prefix} ${i + 1}`,
+  starts_at: '2026-09-01T08:00:00Z', ends_at: '2026-09-01T10:00:00Z',
+  settled: true, total_cents: 1000, player_count: 4,
+}));
+
+/** Serves history pages the way the API does, and records each request's query. */
+async function serveHistory(page: Page, rows: (query: URLSearchParams) => PastSession[], failOffset?: () => number | undefined) {
+  const queries: string[] = [];
+  await page.route('**/api/sessions/history?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    queries.push(query.toString());
+    const offset = Number(query.get('offset'));
+    if (failOffset?.() === offset) return json(route, { error: 'Internal server error' }, 500);
+    const all = rows(query);
+    return json(route, { items: all.slice(offset, offset + Number(query.get('limit'))), total: all.length });
+  });
+  return queries;
+}
+
+test('3 upcoming and 75 past sessions are all reachable by keyboard, and the view survives reload and Back', async ({ page }) => {
+  await page.route(/\/api\/sessions(?:\?.*)?$/, route => json(route,
+    [1, 2, 3].map(n => ({ ...session, id: `upcoming-${n}`, title: `Upcoming game ${n}` }))));
+  const queries = await serveHistory(page, () => pastSessions(75));
+
+  await page.goto('/sessions');
+  for (const n of [1, 2, 3]) {
+    await expect(page.getByRole('link', { name: `Upcoming game ${n}, Friday, 16 October 2026`, exact: true })).toBeVisible();
+  }
+
+  await page.getByRole('tab', { name: 'Upcoming' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'History' })).toBeFocused();
+  await expect(page).toHaveURL('/sessions?view=history');
+  const shown = page.getByRole('status').filter({ hasText: 'sessions' });
+  await expect(shown).toHaveText('Showing 50 of 75 sessions');
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(50);
+
+  const more = page.getByRole('button', { name: 'Load more sessions' });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(shown).toHaveText('Showing 75 of 75 sessions');
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(75);
+  for (const n of [1, 50, 51, 75]) {
+    await expect(page.getByRole('heading', { name: `Past game ${n}`, exact: true })).toHaveCount(1);
+  }
+  await expect(more).toHaveCount(0);
+  await expect(shown).toBeFocused();
+  expect(queries).toEqual(['limit=50&offset=0', 'limit=50&offset=50']);
+
+  await page.reload();
+  await expect(page).toHaveURL('/sessions?view=history');
+  await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
+  await expect(shown).toHaveText('Showing 50 of 75 sessions');
+
+  await page.goBack();
+  await expect(page).toHaveURL('/sessions');
+  await expect(page.getByRole('tab', { name: 'Upcoming' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('link', { name: 'Upcoming game 3, Friday, 16 October 2026', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('a failed next page keeps the loaded history and reads again only on Retry', async ({ page }) => {
+  await acceptTelemetry(page);
+  let failOffset: number | undefined = 50;
+  const queries = await serveHistory(page, () => pastSessions(75), () => failOffset);
+
+  await page.goto('/sessions?view=history');
+  await page.getByRole('button', { name: 'Load more sessions' }).click();
+  await expect(page.getByRole('alert')).toContainText('Could not load more sessions.');
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(50);
+  // Long enough for a request loop to make many more reads.
+  await page.clock.runFor(2_000);
+  await page.waitForTimeout(500);
+  expect(queries).toHaveLength(2);
+
+  failOffset = undefined;
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(75);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(queries).toEqual(['limit=50&offset=0', 'limit=50&offset=50', 'limit=50&offset=50']);
+});
+
+test('history date filters go to the server, restart paging and stay in the link', async ({ page }) => {
+  const queries = await serveHistory(page, query => query.get('from') ? pastSessions(60, 'Winter game') : pastSessions(75));
+
+  await page.goto('/sessions?view=history');
+  await page.getByRole('button', { name: 'Load more sessions' }).click();
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(75);
+
+  await page.getByLabel('From', { exact: true }).fill('2026-06-01');
+  await expect(page).toHaveURL('/sessions?view=history&from=2026-06-01');
+  await expect(page.getByRole('status').filter({ hasText: 'sessions' })).toHaveText('Showing 50 of 60 sessions');
+  await expect(page.getByRole('heading', { name: /^Past game \d+$/ })).toHaveCount(0);
+  expect(queries[queries.length - 1]).toBe('limit=50&offset=0&from=2026-06-01');
+
+  await page.getByLabel('To', { exact: true }).fill('2026-08-31');
+  await expect(page).toHaveURL('/sessions?view=history&from=2026-06-01&to=2026-08-31');
+  await expect.poll(() => queries[queries.length - 1]).toBe('limit=50&offset=0&from=2026-06-01&to=2026-08-31');
+
+  await page.reload();
+  await expect(page.getByLabel('From', { exact: true })).toHaveValue('2026-06-01');
+  await expect(page.getByLabel('To', { exact: true })).toHaveValue('2026-08-31');
+  await expect(page.getByRole('heading', { name: /^Winter game \d+$/ })).toHaveCount(50);
+
+  await page.getByRole('button', { name: 'Clear dates' }).click();
+  await expect(page).toHaveURL('/sessions?view=history');
+  await expect(page.getByRole('status').filter({ hasText: 'sessions' })).toHaveText('Showing 50 of 75 sessions');
 });

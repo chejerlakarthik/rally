@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { api } from '../../services/api';
 import LedgerList from './LedgerList';
 import type { LedgerActivityView } from '../../types';
@@ -30,12 +31,20 @@ describe('LedgerList single entries', () => {
     entry('d', 'reversal', 'Reversal of Team dinner', { kind: 'reversal' }),
   ];
 
-  // Shared expenses arrive as grouped rows, which carry the admin actions. A
-  // single entry never offers one, even to an admin.
-  it('offers no amend or reverse action on a single entry', () => {
-    render(<LedgerList entries={rows} onChanged={() => {}} />);
-    expect(screen.queryByRole('button', { name: /Reverse/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /Amend/ })).not.toBeInTheDocument();
+  it('offers reviewed changes for live native top-ups only', () => {
+    render(<MemoryRouter><LedgerList entries={[
+      ...rows,
+      entry('e', 'topup', 'Reversed deposit', { kind: 'player_topup', reversed: true }),
+      entry('f', 'topup', 'Imported deposit', { kind: 'splitwise_import', source: 'splitwise' }),
+    ]} onChanged={() => {}} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Amend Bank transfer' })).toHaveAttribute('href', '/admin/transactions/txn-c/amend');
+    expect(screen.getByRole('link', { name: 'Reverse Bank transfer' })).toHaveAttribute('href', '/admin/transactions/txn-c/amend?action=reverse');
+    expect(screen.getAllByRole('link')).toHaveLength(2);
     expect(api.reverseTransaction).not.toHaveBeenCalled();
+  });
+
+  it('hides top-up actions for members', () => {
+    render(<LedgerList entries={rows} />);
+    expect(screen.queryByRole('link', { name: /Amend|Reverse/ })).not.toBeInTheDocument();
   });
 });

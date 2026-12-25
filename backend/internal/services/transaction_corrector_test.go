@@ -541,7 +541,7 @@ func TestReversalsAreDatedAtTheOriginal(t *testing.T) {
 
 func TestTransactionsWithoutAHandlerAreRefused(t *testing.T) {
 	f := newAmendFixture(t)
-	txn, err := f.ledger.RecordTopup(CashInput{UserID: f.players[0].ID, AmountCents: 1000, CreatedBy: f.admin.ID})
+	txn, err := f.ledger.RecordWithdrawal(CashInput{UserID: f.players[0].ID, AmountCents: 1000, CreatedBy: f.admin.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1277,5 +1277,64 @@ func TestCorrectionReasonLineBreaks(t *testing.T) {
 	}
 	if stored := loadTxn(t, reversal.ID).CorrectionReason; stored != "Line one\nLine two" {
 		t.Fatalf("stored reason %q, want CRLF stored as LF", stored)
+	}
+}
+
+func TestConcurrentTopupAmendAndReversePostOneInverse(t *testing.T) {
+	requireDB(t)
+	admin, member := newUser(t, "admin"), newUser(t, "member")
+	promoteAdmin(t, &admin)
+	ledger := NewLedgerService()
+	original, err := ledger.RecordTopup(CashInput{UserID: member.ID, AmountCents: 5000, CreatedBy: admin.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrector := NewTransactionCorrector(ledger)
+	seed, err := corrector.Seed(original.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := seed.Topup.Input
+	input.AmountCents = 4000
+	change := AmendRequest{Topup: &input, RequestID: uuid.New(), Reason: "Incorrect amount"}
+	amendPreview, err := corrector.Preview(original.ID, change, &admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.ExpectedFingerprint = amendPreview.Fingerprint
+	reversalPreview, err := corrector.Preview(original.ID, AmendRequest{TopupReversal: true}, &admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := corrector.Amend(original.ID, change, &admin)
+		results <- err
+	}()
+	go func() {
+		<-start
+		_, err := corrector.Reverse(original.ID, "Duplicate", uuid.New(), &admin, reversalPreview.Fingerprint)
+		results <- err
+	}()
+	close(start)
+	first, second := <-results, <-results
+	if first != nil && second != nil || first == nil && second == nil {
+		t.Fatalf("expected one successful write: %v / %v", first, second)
+	}
+	if first != nil {
+		wantLedgerCode(t, first, CodeNotCurrent)
+	} else {
+		wantLedgerCode(t, second, CodeNotCurrent)
+	}
+	var reversals int64
+	if err := database.DB.Model(&models.Transaction{}).Where("reverses_transaction_id = ?", original.ID).Count(&reversals).Error; err != nil || reversals != 1 {
+		t.Fatalf("expected one persisted inverse, got %d (%v)", reversals, err)
+	}
+	position, err := ledger.Position()
+	if err != nil || position.Assets.BankCents != position.Liabilities.PlayerBalancesCents {
+		t.Fatalf("ledger does not reconcile: %+v (%v)", position, err)
 	}
 }

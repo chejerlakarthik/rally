@@ -387,6 +387,67 @@ Ensure `FRONTEND_URL` env var in Cloud Run matches your Firebase Hosting URL exa
 ### Database Connection
 Ensure your Neon database allows connections from Cloud Run (it should by default).
 
+### Recover a club with no admin
+
+The API refuses any role change or removal that would leave no approved admin
+(`role = 'admin'` and `membership_status = 'approved'`). If a club still ends
+up with nobody who can open the admin tools, for example after a manual
+database edit or a restore, an operator must repair it directly.
+
+`ADMIN_EMAIL` does not help here. It promotes that address only on its first
+sign-in or when it claims an invite. It never changes a member who has already
+signed in.
+
+1. Confirm the state with `psql "$DATABASE_URL"`. An invited admin who has
+   never signed in still has an `invite:` placeholder in `auth0_id`. The API
+   counts that row as an admin, but nobody can use it yet:
+
+   ```sql
+   SELECT count(*) FILTER (WHERE auth0_id NOT LIKE 'invite:%') AS signed_in_admins,
+          count(*) FILTER (WHERE auth0_id LIKE 'invite:%')     AS invited_admins
+   FROM users
+   WHERE role = 'admin' AND membership_status = 'approved';
+   ```
+
+   - `signed_in_admins` is 1 or more: the club has a working admin. Stop.
+   - Both are 0: continue with step 2.
+   - `signed_in_admins` is 0 and `invited_admins` is 1 or more: first ask an
+     invited admin to sign in with the invited Google address. That claims
+     the row and no database write is needed. If none of them can sign in,
+     continue with step 2.
+
+2. Choose an approved member who has signed in and whom the club trusts.
+   Promote that one row. The advisory lock is the same one the API takes for
+   role changes, so the repair cannot race a live request:
+
+   ```sql
+   BEGIN;
+   SELECT pg_advisory_xact_lock(724359682);
+   UPDATE users SET role = 'admin', updated_at = now()
+   WHERE lower(email) = lower('member@example.com')
+     AND membership_status = 'approved'
+   RETURNING id, email, auth0_id, role, membership_status;
+   ```
+
+   Read the result before you end the transaction. `psql` prints `UPDATE n`.
+
+   - `UPDATE 1`, and the row is the member you chose: run `COMMIT;`.
+   - Any other count: run `ROLLBACK;`. `UPDATE 0` means the address is wrong
+     or the member is not approved. `UPDATE 2` or more means old rows differ
+     only in letter case: find the right one with
+     `SELECT id, email, auth0_id FROM users WHERE lower(email) = lower('member@example.com');`
+     and repeat the `UPDATE` with `WHERE id = '<that id>'` in place of the
+     email match.
+
+   Do not promote a pending, rejected or removed member: the API ignores an
+   admin role without approved membership.
+
+3. Ask that member to reload the app and open `/admin/members`. They can then
+   promote other admins in the normal way. No deploy or restart is needed.
+
+Record who was promoted and why. This is the only supported manual write to
+`users`.
+
 ### Build Failures
 ```bash
 # View Cloud Build logs

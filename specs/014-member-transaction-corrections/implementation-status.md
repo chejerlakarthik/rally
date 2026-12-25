@@ -4,8 +4,7 @@
 
 Updated 24 December 2026. Shared expense entry shipped in #124. Native-session and
 shared-expense amendments and reversals shipped in #143, following
-[spec 018](../018-transaction-amend/spec.md). Reviewed top-up corrections and the
-remaining ledger type filters are still open. See [tasks.md](tasks.md#delivery-status).
+[spec 018](../018-transaction-amend/spec.md). The cleanup follow-up adds reviewed native top-up corrections and all four ledger type filters. See [tasks.md](tasks.md#delivery-status).
 
 The remainder of this file records the 25 October audit of `38eed32` and the early
 foundation increments.

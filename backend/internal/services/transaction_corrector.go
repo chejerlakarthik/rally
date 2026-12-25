@@ -21,9 +21,9 @@ import (
 )
 
 // TransactionCorrector amends and reverses posted transactions through one set
-// of routes, with a handler per transaction kind (spec 018). Only session
-// settlements and shared expenses have a handler. Every other kind is refused
-// with not_correctable, so imported history, opening balances, top-ups,
+// of routes, with a handler per transaction kind (spec 018). Session settlements, shared
+// expenses and native top-ups have a handler. Every other kind is refused
+// with not_correctable, so imported history, opening balances,
 // withdrawals and asset purchases keep their own rules.
 //
 // It composes on top of SettlementService, SharedExpenseService and
@@ -195,6 +195,7 @@ type AmendSeed struct {
 	TransactionID uuid.UUID              `json:"transaction_id"`
 	Actionable    bool                   `json:"actionable"`
 	Settlement    *SettlementAmendSeed   `json:"settlement,omitempty"`
+	Topup         *TopupAmendSeed        `json:"topup,omitempty"`
 	Expense       *ExpenseAmendSeed      `json:"expense,omitempty"`
 }
 
@@ -210,10 +211,11 @@ type ExpenseAmendSeed struct {
 	FromLedger bool                `json:"from_ledger"`
 }
 
-// AmendRequest is the body of preview and confirm. Exactly one of Settlement
-// and Expense is used, according to the transaction's kind.
+// AmendRequest is the body of preview and confirm. The transaction kind selects its inputs.
 type AmendRequest struct {
 	Settlement          *SettlementAmendInput `json:"settlement,omitempty"`
+	Topup               *TopupFields          `json:"topup,omitempty"`
+	TopupReversal       bool                  `json:"topup_reversal,omitempty"`
 	Expense             *SharedExpenseInput   `json:"expense,omitempty"`
 	Reason              string                `json:"reason,omitempty"`
 	RequestID           uuid.UUID             `json:"request_id"`
@@ -259,6 +261,7 @@ type AmendPreview struct {
 	Changes           []AmendChange          `json:"changes"`
 	Assets            AmendAssetChange       `json:"assets"`
 	SettlementPreview *SettlementPreview     `json:"settlement_preview,omitempty"`
+	TopupBalances     []TopupBalanceEffect   `json:"topup_balances,omitempty"`
 	ExpensePreview    *SharedExpensePreview  `json:"expense_preview,omitempty"`
 }
 
@@ -296,12 +299,12 @@ func loadCorrectable(id uuid.UUID) (*models.Transaction, error) {
 		return nil, err
 	}
 	switch txn.Kind {
-	case models.TxnSessionSettlement, models.TxnSharedExpense:
+	case models.TxnSessionSettlement, models.TxnSharedExpense, models.TxnPlayerTopup:
 		return &txn, nil
 	case models.TxnReversal:
 		return nil, errNotCorrectable("A reversal cannot be amended or reversed.")
 	default:
-		return nil, errNotCorrectable("Only session settlements and shared expenses can be amended or reversed here.")
+		return nil, errNotCorrectable("Only session settlements, shared expenses and native top-ups can be amended or reversed here.")
 	}
 }
 
@@ -342,6 +345,16 @@ func (c *TransactionCorrector) Seed(id uuid.UUID) (*AmendSeed, error) {
 			seed.Actionable = false
 		}
 		seed.Settlement = &SettlementAmendSeed{SessionID: session.ID, SessionTitle: session.Title, SettlementID: settlement.ID, Input: settlementSeedInput(&settlement)}
+	case models.TxnPlayerTopup:
+		input, err := loadTopup(database.DB, txn)
+		if err != nil {
+			return nil, err
+		}
+		names, err := displayNames(database.DB, []uuid.UUID{input.UserID})
+		if err != nil {
+			return nil, err
+		}
+		seed.Topup = &TopupAmendSeed{Input: input, MemberName: names[input.UserID]}
 	case models.TxnSharedExpense:
 		version, err := loadExpenseVersion(database.DB, txn)
 		if err != nil {
@@ -369,6 +382,17 @@ func (c *TransactionCorrector) Preview(id uuid.UUID, req AmendRequest, actor *mo
 		}
 		if err := requireMoneyActor(tx, actor.ID); err != nil {
 			return err
+		}
+		if req.TopupReversal {
+			if txn.Kind != models.TxnPlayerTopup || req.Topup != nil || req.Expense != nil || req.Settlement != nil {
+				return moneyInputError("Select a native top-up to review its reversal.")
+			}
+			preview, err := c.topupReviewWithin(tx, txn.ID, nil, false)
+			if err != nil {
+				return err
+			}
+			outcome = &amendOutcome{preview: *preview}
+			return errRollback
 		}
 		var err error
 		outcome, err = c.amendWithin(tx, txn, req, amendRun{actor: actor, reason: reason, preview: true})
@@ -433,7 +457,7 @@ func (c *TransactionCorrector) Amend(id uuid.UUID, req AmendRequest, actor *mode
 // Reverse undoes the current version of a settlement or shared expense with its
 // exact inverse. A settlement goes through the settlement reversal path, which
 // also leaves the session awaiting settlement.
-func (c *TransactionCorrector) Reverse(id uuid.UUID, rawReason string, requestID uuid.UUID, actor *models.User) (*models.Transaction, error) {
+func (c *TransactionCorrector) Reverse(id uuid.UUID, rawReason string, requestID uuid.UUID, actor *models.User, reviewedFingerprint ...string) (*models.Transaction, error) {
 	reason, err := validateCorrectionReason(rawReason)
 	if err != nil {
 		return nil, err
@@ -442,9 +466,16 @@ func (c *TransactionCorrector) Reverse(id uuid.UUID, rawReason string, requestID
 	if err != nil {
 		return nil, err
 	}
-	// The runner binds a request ID to a reviewed fingerprint. A reversal has no
-	// form to review: its inverse is fixed by the original, so the token is too.
+	// The top-up review binds bank and member balances. For older correction
+	// flows, the exact inverse itself is fixed by the immutable original.
 	digest := sha256.Sum256([]byte("reverse-transaction:v1\n" + txn.ID.String()))
+	expected := hex.EncodeToString(digest[:])
+	if txn.Kind == models.TxnPlayerTopup {
+		if len(reviewedFingerprint) != 1 || len(reviewedFingerprint[0]) != 64 {
+			return nil, errStalePreview()
+		}
+		expected = reviewedFingerprint[0]
+	}
 	proposed, err := json.Marshal(map[string]string{"transaction_id": txn.ID.String()})
 	if err != nil {
 		return nil, err
@@ -459,7 +490,7 @@ func (c *TransactionCorrector) Reverse(id uuid.UUID, rawReason string, requestID
 	result, err := runMoneyOperation(moneyOperationRequest{
 		RequestID: requestID, ActorID: actor.ID, Action: models.MoneyOperationReverseTransaction,
 		TargetTransactionID: &target, Reason: reason, Proposed: proposed,
-		ExpectedPreview: hex.EncodeToString(digest[:]), MemberIDs: members,
+		ExpectedPreview: expected, MemberIDs: members,
 	}, func(tx *gorm.DB, operationID uuid.UUID, _ moneyOperationRequest) (moneyOperationResult, error) {
 		step := int16(0)
 		opts := reversalOptions{Description: "Reversal of " + txn.Description, Reason: reason, MoneyOperationID: &operationID, OperationStep: &step}
@@ -472,6 +503,16 @@ func (c *TransactionCorrector) Reverse(id uuid.UUID, rawReason string, requestID
 				return moneyOperationResult{}, err
 			}
 			reversal, err = c.settlements().reverseSettlementWithin(tx, settlement.SessionID, settlement.ID, actor.ID, opts)
+		case models.TxnPlayerTopup:
+			var preview *AmendPreview
+			preview, err = c.topupReviewWithin(tx, txn.ID, nil, false)
+			if err != nil {
+				return moneyOperationResult{}, err
+			}
+			if preview.Fingerprint != expected {
+				return moneyOperationResult{}, errStalePreview()
+			}
+			reversal, err = c.ledger.reverseTransactionWithin(tx, txn.ID, actor.ID, opts)
 		default:
 			reversal, err = c.ledger.reverseTransactionWithin(tx, txn.ID, actor.ID, opts)
 		}
@@ -543,6 +584,16 @@ func (c *TransactionCorrector) amendSubmission(txn *models.Transaction, req Amen
 			settlement["lines"] = lineValues
 		}
 		payload["settlement"] = settlement
+	case models.TxnPlayerTopup:
+		if req.Topup == nil || req.TopupReversal || req.Expense != nil || req.Settlement != nil {
+			return nil, nil, moneyInputError("Send the corrected top-up.")
+		}
+		original, err := transactionMemberIDs(database.DB, txn.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		members = append(original, req.Topup.UserID)
+		payload["topup"] = req.Topup
 	case models.TxnSharedExpense:
 		if req.Expense == nil {
 			return nil, nil, ErrNotSettleable("Send the amended expense.")
@@ -594,13 +645,18 @@ func (c *TransactionCorrector) amendWithin(tx *gorm.DB, txn *models.Transaction,
 			return nil, ErrNotSettleable("Send the amended settlement.")
 		}
 		return c.amendSettlementWithin(tx, txn.ID, *req.Settlement, run)
+	case models.TxnPlayerTopup:
+		if req.Topup == nil || req.TopupReversal || req.Expense != nil || req.Settlement != nil {
+			return nil, moneyInputError("Send the corrected top-up.")
+		}
+		return c.amendTopupWithin(tx, txn, *req.Topup, run)
 	case models.TxnSharedExpense:
 		if req.Expense == nil {
 			return nil, ErrNotSettleable("Send the amended expense.")
 		}
 		return c.amendExpenseWithin(tx, txn.ID, *req.Expense, run)
 	}
-	return nil, errNotCorrectable("Only session settlements and shared expenses can be amended.")
+	return nil, errNotCorrectable("Only session settlements, shared expenses and native top-ups can be amended.")
 }
 
 // --- shared helpers -----------------------------------------------------------

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { api } from '../services/api';
 import { assistantError } from '../components/assistant/errors';
 import { SettlementForm } from './AdminSettlement';
 import AdminSharedExpense from './AdminSharedExpense';
+import AdminTopupCorrection from './AdminTopupCorrection';
 import type { AmendSeed } from '../types';
 
 /**
@@ -18,6 +19,8 @@ export default function AdminTransactionAmend() {
 }
 
 function AmendLoader({ transactionId }: { transactionId: string }) {
+  const [search] = useSearchParams();
+  const reverse = search.get('action') === 'reverse';
   const [seed, setSeed] = useState<AmendSeed | null>(null);
   const [error, setError] = useState('');
 
@@ -36,6 +39,7 @@ function AmendLoader({ transactionId }: { transactionId: string }) {
   if (error) return <Notice>{error}</Notice>;
   if (!seed) return <div role="status" className="card flex justify-center p-8"><Loader2 className="h-6 w-6 animate-spin text-primary-600" /><span className="sr-only">Loading transaction</span></div>;
   if (!seed.actionable) return <Notice>This transaction was already reversed or amended. Open the ledger to change its current version.</Notice>;
+  if (seed.topup) return <AdminTopupCorrection key={reverse ? 'reverse' : 'amend'} seed={{ ...seed, topup: seed.topup }} reverse={reverse} />;
   if (settlement) return <SettlementForm sessionId={settlement.seed.session_id} amend={settlement} />;
   if (expense) return <AdminSharedExpense amend={expense} />;
   return <Notice>This kind of transaction cannot be amended.</Notice>;

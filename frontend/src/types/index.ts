@@ -10,22 +10,43 @@ export type RSVPStatus = 'in' | 'out' | 'maybe' | 'waitlisted';
 export type SelectableRSVPStatus = Exclude<RSVPStatus, 'waitlisted'>;
 export type SessionStatus = 'open' | 'closed' | 'cancelled';
 
-export interface User {
-  /** Present on the admin roll; registrations do not prove delivery. */
-  push_device_count?: number;
+/**
+ * What one approved member may see of another: enough to name them and draw
+ * their avatar. Every member nested in a session, RSVP, guest or roster has this
+ * shape. It has no email, phone number or sign-in identity, by design: the
+ * backend does not send them on member-facing routes.
+ */
+export interface PublicMember {
   id: string;
-  auth0_id: string;
-  email: string;
+  /** Full name. Use it to tell apart two members who share a first name. */
   name: string;
-  /** What the club calls them. Prefer `displayName(user)` over reading this. */
+  /** What the club calls them. Prefer `displayName(member)` over reading this. */
   nickname: string;
+  /** Computed by the server: nickname, else first name. Never an email address. */
+  display_name?: string;
   profile_picture: string;
+}
+
+/**
+ * The full member record, contact data included. The backend returns it only
+ * for the signed-in member's own record and on admin member management.
+ */
+export interface User extends PublicMember {
+  email: string;
   phone_number: string;
   role: UserRole;
   is_player: boolean;
   membership_status: MembershipStatus;
+  /** False for a member an admin added who has not signed in yet. */
+  has_signed_in: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** A member as an admin sees them on the member-management screens. */
+export interface AdminMember extends User {
+  /** Present on the admin roll; registrations do not prove delivery. */
+  push_device_count?: number;
 }
 
 export interface InviteMemberInput {
@@ -124,7 +145,7 @@ export interface Session {
   updated_at: string;
   rsvps?: RSVP[];
   guest_rsvps?: GuestRSVP[];
-  creator?: User;
+  creator?: PublicMember;
 }
 
 export interface RSVP {
@@ -139,7 +160,7 @@ export interface RSVP {
   waitlist_position?: number;
   created_at: string;
   updated_at: string;
-  user?: User;
+  user?: PublicMember;
   session?: Session;
 }
 
@@ -288,12 +309,22 @@ export interface LedgerEntryView {
   reversed: boolean;
 }
 
+export type LedgerTypeFilter = 'all' | 'session' | 'topup' | 'shared_expense';
+
+export interface TopupFields {
+  user_id: string;
+  amount_cents: number;
+  occurred_on: string;
+  description: string;
+}
+
 export interface LedgerActivityView {
   id: string;
   occurred_at: string;
   entry?: LedgerEntryView;
   game?: LedgerGameView;
   expense?: LedgerExpenseView;
+  topup_history?: CorrectionHistoryItem[];
 }
 
 // --- Amend and reverse (spec 018) -------------------------------------------
@@ -309,6 +340,12 @@ export interface CorrectionChange {
   new_paid_cents?: number;
 }
 
+interface TopupHistoryVersion {
+  transaction_id: string;
+  occurred_at: string;
+  description: string;
+}
+
 /** One step in a chain's history, listed newest first. */
 export interface CorrectionHistoryItem {
   action: 'amended' | 'reversed';
@@ -318,6 +355,8 @@ export interface CorrectionHistoryItem {
   old_total_cents: number;
   new_total_cents?: number;
   changes: CorrectionChange[];
+  topup_before?: TopupHistoryVersion;
+  topup_after?: TopupHistoryVersion;
 }
 
 /** A shared expense chain as one ledger row. */
@@ -361,6 +400,7 @@ export interface AmendSeed {
     input: Omit<SettlementInput, 'lines'> & { lines?: Array<Omit<ChargeLine, 'amount_cents'>> };
   };
   expense?: { input: SharedExpenseInput; from_ledger: boolean };
+  topup?: { input: TopupFields; member_name: string };
 }
 
 export interface AssetSnapshot {
@@ -373,6 +413,8 @@ export interface AssetSnapshot {
 export interface AmendRequest {
   settlement?: SettlementInput;
   expense?: SharedExpenseInput;
+  topup?: TopupFields;
+  topup_reversal?: boolean;
 }
 
 export interface AmendPreview {
@@ -386,6 +428,7 @@ export interface AmendPreview {
   assets: { before: AssetSnapshot; after: AssetSnapshot };
   settlement_preview?: SettlementPreview;
   expense_preview?: SharedExpensePreview;
+  topup_balances?: Array<{ user_id: string; member_name: string; before_cents: number; after_cents: number }>;
 }
 
 export interface AmendResult {
@@ -395,6 +438,7 @@ export interface AmendResult {
 
 /** Sent with every amend and reverse: the reason is shown in the ledger. */
 export interface CorrectionRequest {
+  expected_fingerprint?: string;
   reason: string;
   request_id: string;
 }
@@ -620,7 +664,7 @@ export interface GuestRSVP {
   session_id: string;
   guest_name: string;
   charged_to_user_id: string;
-  charged_to_user?: User;
+  charged_to_user?: PublicMember;
   status: 'in' | 'out';
   rsvp_timestamp: string;
   created_at: string;

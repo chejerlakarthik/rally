@@ -22,8 +22,8 @@ test('member can read balances, filter the ledger and recover failed reads', asy
   await page.getByText('Show my transactions only', { exact: true }).click();
   await expect(page.getByRole('switch', { name: 'Show my transactions only' })).not.toBeChecked();
   await expect.poll(() => filters[filters.length - 1]).toBe('all:all:0');
-  await page.getByText('Top-ups only', { exact: true }).click();
-  await expect(page.getByRole('switch', { name: 'Top-ups only' })).toBeChecked();
+  await page.getByRole('combobox', { name: 'Transaction type' }).selectOption('topup');
+  await expect(page.getByRole('combobox', { name: 'Transaction type' })).toHaveValue('topup');
   await expect.poll(() => filters[filters.length - 1]).toBe('all:topup:0');
   expect(filters[0]).toBe('mine:all:0');
   await page.getByRole('tab', { name: 'Club assets' }).click();
@@ -98,7 +98,11 @@ test.describe('Admin top-ups', () => {
     await expect(page.getByRole('status')).toContainText('Top-up recorded.');
     await expect(page.getByRole('main')).toContainText('$62.34');
     await expect(page.getByRole('banner')).toContainText('$62.34');
-    expect(writes).toEqual(Array(2).fill({ user_id: member.id, amount_cents: 1234, description: 'Test bank transfer' }));
+    // The retry carries the request ID of the failed attempt, so a reply lost
+    // after the write cannot record the receipt twice.
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(writes[0]).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), user_id: member.id, amount_cents: 1234, description: 'Test bank transfer' });
     await page.reload();
     await expect(page.getByRole('main')).toContainText('$62.34');
   });

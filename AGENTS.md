@@ -145,6 +145,13 @@ simultaneous settle attempts produce exactly one settlement.
 3. `middleware.RequireApproved()` — checks `membership_status = approved`
 4. `middleware.RequireAdmin()` — checks `role = admin`
 
+`middleware.NoStore` runs before all of these, first on the engine. It sets
+`Cache-Control: no-store` on every response a handler or middleware writes, including aborts,
+panics and unknown paths. Gin's own trailing-slash redirect (a 301 with only a `Location`
+header) is sent before middleware runs and does not carry it.
+A route that may be cached must replace the header itself and be listed in
+`cacheableAPIRoutes` (`no_store_route_table_test.go`).
+
 **Route group nesting:**
 ```
 /api                        → public (club info, OpenAPI docs)
@@ -180,10 +187,31 @@ handler chain at registration time, so using the wrong group silently skips the 
   blocks removal until the admin assigns a replacement payer. Guest saves lock the payer
   before the session so removal cannot race a new guest assignment. Once all checks pass,
   removal cancels the member's upcoming RSVPs, promoting from the waitlist.
+  Both role routes (`PUT /admin/users/:id/role` and the role field of `PUT /admin/users/:id`)
+  share `roleChange`: it refuses to demote the last approved admin and to promote a member
+  who is not approved. Exactly three paths can take an approved admin away, and only these
+  take the admin roster advisory lock (`lockAdminRoster`): `UpdateUserRole`, a role edit in
+  `UpdateMemberDetails`, and `RemoveMember`. They take it after the `transactions` table
+  intent and before any user row, and count admins inside that transaction. The other
+  status paths (`ApproveJoinRequest`, `RejectJoinRequest`, `ReinstateMember`, invite
+  adoption) do not take the lock. Each is one conditional update of its own columns
+  (`writeMemberColumns`) that applies only while the row is still pending, still removed,
+  or still an unclaimed invite, so none can touch an approved admin or write back a stale
+  role. Invite adoption writes role and status only in the `ADMIN_EMAIL` branch. Never
+  `Save` a whole user row. A new write that can take an approved admin away must use the
+  roster lock and `guardLastAdmin`. `DEPLOY.md` has the operator recovery steps for a club
+  with no usable admin.
 - `NotificationService`: persists member notification history and durable outbox intent in the originating transaction; the private OIDC-authenticated notification worker drains per-device attempts with bounded retries, provider TTLs and delivery-state accounting. FCM uses the configured Firebase project and Cloud Run Application Default Credentials, or explicit local credentials. Automatic member email alerts are not a channel; SendGrid remains only for explicit invitations. The browser uses a dedicated push-worker scope and embeds public Firebase config during the build.
 - `Notification worker`: Cloud Scheduler invokes the private Cloud Run worker every twelve hours. A separate health check follows two minutes later. The worker queues RSVP reminders at 96 and 60 elapsed hours before session start only for members without an RSVP, drains durable delivery work, and reports backlog/terminal failures. The stored session deadline controls eligibility. Club defaults and per-session overrides remain configurable (initial default: 50 hours). The API no longer runs the legacy reminder scheduler. Settlement charges, low/negative balance alerts, admin nudges, announcements and cancellations enter the same outbox; the public API never sends these automatically.
 - `InvitationService`: admin-only preview and explicit send/resend for approved members who have not signed in. Preview and send share an escaped HTML template. `InvitationDelivery` records provider acceptance, failure, or uncertainty, never claims inbox delivery, and separates test attempts. Request IDs and a one-minute per-address cooldown prevent duplicate submissions. Member sends obey both notification stops. `INVITATION_TEST_EMAILS_ENABLED=true` permits only explicit test copies to the signed-in admin while those stops remain active. It defaults to false. No send occurs when adding a member or opening a preview.
-- `LedgerService`: **the only writer of ledger entries.** Posts a transaction and its entries inside one DB transaction, locking the accounts it touches `FOR UPDATE` in `id` order, then asserts the club-position identity and rolls back if it does not come to zero. Balances are derived by aggregating entries — there is no cached balance column, so drift is impossible. Corrections are reversing transactions; nothing updates or deletes an entry.
+- `LedgerService`: **the only writer of ledger entries.** Posts a transaction and its entries inside one DB transaction, locking the accounts it touches `FOR UPDATE` in `id` order, then asserts the club-position identity and rolls back if it does not come to zero. Balances are derived by aggregating entries — there is no cached balance column, so drift is impossible. Corrections are reversing transactions; nothing updates or deletes an entry. The four admin
+  creates (top-up, withdrawal, court-credit purchase, shuttle purchase) require a client
+  `request_id` and post through `postCreate` → `runMoneyOperation`: an identical retry returns
+  the original transaction, and the same ID with different contents or another admin is refused
+  with 409 `request_conflict`. An omitted `occurred_at` is bound as absent, not as "now", so a
+  retry still matches. Only in-process callers (`cmd/seed`, fixtures) pass no ID. Reversal locks
+  the original transaction row before its already-reversed check, so concurrent reversals post
+  exactly one. Opening balances need no key: a second one is refused.
 - `SettlementService`: costs a played session into two bands (standard hours, optional extension), splits each band equally among only its own participants, and hands the resulting movements to `LedgerService`. Locks the session row like the RSVP capacity check. Refuses to drive shuttle stock negative, and refuses to settle a session twice. Session reversal locks the session and atomically posts the exact ledger inverse with reversal metadata. Generic transaction reversal delegates session charges to this same path; reversal transactions cannot themselves be reversed
 - `TransactionCorrector`: supports reviewed amends and reversals for native session
   settlements and shared expenses. It appends the exact inverse and any replacement
@@ -217,6 +245,23 @@ handler chain at registration time, so using the wrong group silently skips the 
   `internal/assistant`. Audio and conversation history are not persisted by Rally.
   Approved members also receive `prepare_game`, which resolves exact names and
   rejects ambiguous names. It only creates a review form; Save uses `GameService`.
+
+**Member data in responses**: `models.User` encodes to the public member shape only (`id`,
+`name`, `nickname`, `display_name`, `profile_picture`), so a nested or preloaded user is safe by
+default. Email and phone leave the server only through `User.Detail()` (`models.MemberDetail`),
+which is for the caller's own record (`/users/me`, `/auth/callback`) and admin member management.
+The Auth0 subject is never returned; `has_signed_in` replaces it. Never embed `models.User` in a
+response struct: its `MarshalJSON` is promoted and replaces the outer encoding.
+`handlers/member_data_exposure_test.go` calls every mounted GET route and fails on an unclassified
+one, so classify each new GET route there. Two fields exist only for clients older than the
+KAR-15 release and can go once that frontend has been live for a release: `auth0_id` on admin
+member management (always `""` or `invite:pending`, never the subject) and
+`membership_status: "approved"` on the `GET /api/users` roster items.
+A name or nickname must never hold an email address, because both are shown to every member.
+Typed values (admin invite, admin edit, own profile) are refused with a 400; provider names are cut
+at the first "@" (`models.WithoutAddress`). The same cut runs on every read: `DisplayName()`,
+`PublicName()`, `Public()`, `displayNameSQL` in `services` and `withoutAddress` in the frontend.
+Use those, not `u.Name` or a hand-written `split_part`, when a name goes to a member.
 
 **Display names**: `User.DisplayName()` — the nickname a member chose, else their **first name**
 — is what should reach a screen; the full `Name` is for identifying them. Members set their own
@@ -256,7 +301,7 @@ expense** is a separate bill with participant **shares** and a member or club-ba
 
 **Stack:** React 18, TypeScript, Vite, Tailwind CSS (cyan primary / amber secondary palette), PWA-enabled.
 
-**Auth flow:** Auth0 with Google OAuth (PKCE). `AuthContext` wraps the app — on Auth0 authentication, calls `POST /api/auth/callback` to sync user with backend, stores JWT for API calls. That endpoint requires a valid access token; the backend reads the subject from the token and, for first-time registrations, fetches the authoritative email from Auth0's `/userinfo`. Only display fields (`name`, `profile_picture`) are read from the request body.
+**Auth flow:** Auth0 with Google OAuth (PKCE). `AuthContext` wraps the app — on Auth0 authentication, calls `POST /api/auth/callback` to sync user with backend, and installs a token provider (`services/auth-session.ts`) that the API client asks for a current token before each request. No token string is stored. That endpoint requires a valid access token; the backend reads the subject from the token and, for first-time registrations, fetches the authoritative email from Auth0's `/userinfo`. Only display fields (`name`, `profile_picture`) are read from the request body.
 
 **Admin screens:** `/admin` is the dashboard (join requests, club settings, announcements) and
 `/admin/members` manages the roll — add, edit, remove and reinstate. The two are deliberately
@@ -273,7 +318,7 @@ URL contains no credentials and never grants membership; verified Auth0 email st
 existing member row, retaining its ledger and RSVPs.
 
 **Money screens:** `/money` has Balances, Ledger, Club assets and Analytics tabs for all approved members. The three asset cards highlight dollar values, with shuttle count below its value. Asset purchase forms remain admin-only. `LedgerHandler.RegisterRoutes` binds the same access checks in the server and handler tests. The ledger defaults to the caller, with all-member and top-up-only filters and paged history. `/accounts/activity` groups each game into one expandable row before filtering and pagination; expansion retains all member shares and balances. Imported regular and extra-hour charges combine by import and play date. Native settlements remain distinct. Raw entry endpoints remain available. Running balances use full account history before filtering. Imported source titles and category/source metadata come from retained Splitwise records. Asset movement dates use Sydney time; shuttle audit dates come only from confirmed opening/import snapshots. `/sessions`
-splits Upcoming from History; `/admin/sessions/:id/settle` is the settlement form, which
+splits Upcoming from History. The view and the History date filters live in the query string (`?view=history&from=YYYY-MM-DD&to=YYYY-MM-DD`); History loads 50 rows at a time with Load more, and `GET /sessions/history` applies `from`/`to` as inclusive Sydney play dates. `/admin/sessions/:id/settle` is the settlement form, which
 re-previews on every change so the figures on screen are the figures that will be posted. A
 balance chip sits in the header on every screen. A personal spend chip beside it opens
 `/money?tab=analytics`. `GET /accounts/me/spend` returns only the approved caller's
@@ -290,7 +335,7 @@ session history cards link to score entry; imported Splitwise cards do not.
 
 **Routing pattern:** `App.tsx` defines routes wrapped in `ProtectedRoute` which checks `isAuthenticated`, `isApproved`, and `isAdmin` from `AuthContext`. Unapproved users are redirected to `/pending`.
 
-**API client:** `services/api.ts` — singleton Axios instance with Bearer token interceptor. All backend calls go through this.
+**API client:** `services/api.ts` — singleton Axios instance with Bearer token interceptor. All backend calls go through this. A 401 response forces one shared token renewal and one retry. A request with no response (network error, timeout) is never replayed automatically. When renewal needs interactive sign-in, the request rejects with `SignInRequiredError` and `SignInExpiredNotice` shows one app-wide message.
 
 **State management:** No global store. Uses `AuthContext` for user state and component-local state for requests.
 

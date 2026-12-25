@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
-import type { LedgerActivityView } from '../../types';
+import type { LedgerActivityView, LedgerTypeFilter } from '../../types';
 import LedgerList from './LedgerList';
 
 const PAGE_SIZE = 50;
 
 export default function LedgerBrowser({ userId, revision, canReverse = false, onChanged }: { userId?: string; revision: number; canReverse?: boolean; onChanged?: () => void }) {
   const [mineOnly, setMineOnly] = useState(true);
-  const [topupsOnly, setTopupsOnly] = useState(false);
+  const [type, setType] = useState<LedgerTypeFilter>('all');
   const [entries, setEntries] = useState<LedgerActivityView[]>([]);
   const [total, setTotal] = useState(0);
   const [nextOffset, setNextOffset] = useState(0);
@@ -26,7 +26,7 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
     setNextOffset(0);
     setLoading(true);
     setError(false);
-    api.getLedgerActivity(mineOnly ? 'mine' : 'all', topupsOnly, PAGE_SIZE, 0)
+    api.getLedgerActivity(mineOnly ? 'mine' : 'all', type, PAGE_SIZE, 0)
       .then((page) => {
         if (request !== generation.current) return;
         setEntries(page.items);
@@ -36,7 +36,7 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
       .catch(() => { if (request === generation.current) setError(true); })
       .finally(() => { if (request === generation.current) setLoading(false); });
     return () => { generation.current = request + 1; };
-  }, [mineOnly, topupsOnly, userId, revision, retry]);
+  }, [mineOnly, type, userId, revision, retry]);
 
   const loadMore = async () => {
     if (loading || pagePending.current) return;
@@ -45,7 +45,7 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
     setLoading(true);
     setError(false);
     try {
-      const page = await api.getLedgerActivity(mineOnly ? 'mine' : 'all', topupsOnly, PAGE_SIZE, nextOffset);
+      const page = await api.getLedgerActivity(mineOnly ? 'mine' : 'all', type, PAGE_SIZE, nextOffset);
       if (request !== generation.current) return;
       setEntries((current) => {
         const seen = new Set(current.map((entry) => entry.id));
@@ -69,11 +69,19 @@ export default function LedgerBrowser({ userId, revision, canReverse = false, on
     <section className="space-y-4" aria-label="Ledger history">
       <div className="flex flex-wrap gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-white p-4">
         <Toggle checked={mineOnly} onChange={setMineOnly} label="Show my transactions only" />
-        <Toggle checked={topupsOnly} onChange={setTopupsOnly} label="Top-ups only" />
+        <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+          Transaction type
+          <select className="input w-auto" value={type} onChange={(event) => setType(event.target.value as LedgerTypeFilter)}>
+            <option value="all">All</option>
+            <option value="session">Sessions</option>
+            <option value="topup">Top-ups</option>
+            <option value="shared_expense">Shared expenses</option>
+          </select>
+        </label>
       </div>
       <p className="text-sm text-slate-500">
         {mineOnly ? 'Your transactions' : 'All member transactions, including inactive members'}.
-        {' '}Expand a game or shared expense to see each member’s share and balance.
+        {' '}Expand a game or shared expense to see each member’s share and balance. Corrections recalculate historical balances.
       </p>
       {entries.length > 0 && <LedgerList entries={entries} showMember={!mineOnly} userId={userId} onChanged={canReverse ? () => { setRetry((value) => value + 1); onChanged?.(); } : undefined} />}
       {error && (

@@ -279,7 +279,7 @@ func (s *AssistantService) getAssistantSession(ctx context.Context, raw json.Raw
 	players := []map[string]any{}
 	for _, r := range session.RSVPs {
 		if r.User != nil {
-			players = append(players, map[string]any{"user_id": r.UserID, "name": r.User.DisplayName(), "full_name": r.User.Name, "status": r.Status})
+			players = append(players, map[string]any{"user_id": r.UserID, "name": r.User.DisplayName(), "full_name": r.User.PublicName(), "status": r.Status})
 		}
 	}
 	var status struct{ Settled bool }
@@ -319,7 +319,7 @@ func (s *AssistantService) findAssistantMembers(ctx context.Context, raw json.Ra
 	}
 	items := []map[string]any{}
 	for _, u := range users {
-		items = append(items, map[string]any{"user_id": u.ID, "name": u.DisplayName(), "full_name": u.Name, "balance_cents": byID[u.ID]})
+		items = append(items, map[string]any{"user_id": u.ID, "name": u.DisplayName(), "full_name": u.PublicName(), "balance_cents": byID[u.ID]})
 	}
 	return map[string]any{"members": items, "more_results": more}, nil
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/weekday-masters/backend/internal/middleware"
+	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/services"
 )
 
@@ -17,7 +18,8 @@ func NewUserHandler(userService *services.UserService) *UserHandler {
 	return &UserHandler{userService: userService}
 }
 
-// GetMe returns the current user's profile
+// GetMe returns the current user's profile. It is a self route: the caller's
+// own contact data is permitted here.
 func (h *UserHandler) GetMe(c *gin.Context) {
 	user, err := middleware.GetUserFromContext(c)
 	if err != nil {
@@ -25,7 +27,7 @@ func (h *UserHandler) GetMe(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.Detail())
 }
 
 // UpdateProfileRequest carries the fields a member may change about themselves.
@@ -63,10 +65,11 @@ func (h *UserHandler) UpdateMe(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, updatedUser)
+	c.JSON(http.StatusOK, updatedUser.Detail())
 }
 
-// ListMembers returns all approved club members
+// ListMembers returns all approved club members in the public shape: no
+// contact data, which is what models.User encodes to.
 func (h *UserHandler) ListMembers(c *gin.Context) {
 	users, err := h.userService.ListApprovedMembers()
 	if err != nil {
@@ -74,5 +77,5 @@ func (h *UserHandler) ListMembers(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, users)
+	c.JSON(http.StatusOK, models.Roster(users))
 }

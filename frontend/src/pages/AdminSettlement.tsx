@@ -8,8 +8,9 @@ import CancelUnplayedSession, { CancelledSessionNotice } from '../components/set
 import AmendChanges from '../components/money/AmendChanges';
 import { REASON_MAX, reasonError, useRequestId } from '../components/money/correction';
 import { centsToInput, formatCents, parseDollarsToCents } from '../components/money/format';
+import { useSubmissionId } from '../hooks/useSubmissionId';
 import { displayName } from '../utils/members';
-import type { AmendPreview, AmendSeed, ApiError, PlayerBalance, Session, SettlementInput, SettlementPreview, User } from '../types';
+import type { AmendPreview, AmendSeed, ApiError, PlayerBalance, Session, SettlementInput, SettlementPreview, AdminMember } from '../types';
 
 /** Amend mode: the form opens with a live settlement's recorded values. */
 export interface SettlementAmend {
@@ -135,7 +136,7 @@ export function SettlementForm({ sessionId, amend }: { sessionId?: string; amend
           // The admin roll also names members removed since, who may stay on an amend.
           const [balances, roster] = await Promise.all([
             api.listBalances(),
-            api.adminListMembers().catch((): User[] => []),
+            api.adminListMembers().catch((): AdminMember[] => []),
           ]);
           if (!active) return;
           setMembers(balances);
@@ -550,6 +551,9 @@ function ShuttleShortfallPrompt({
   const [units, setUnits] = useState('12');
   const [cost, setCost] = useState('50.00');
   const [isSaving, setIsSaving] = useState(false);
+  // One ID per purchase, kept across retries: pressing Record again after a lost
+  // reply returns the first purchase instead of adding a second tube to stock.
+  const submission = useSubmissionId();
 
   const handleRecord = async () => {
     const amountCents = parseDollarsToCents(cost);
@@ -558,7 +562,8 @@ function ShuttleShortfallPrompt({
 
     setIsSaving(true);
     try {
-      await api.recordShuttlePurchase(count, amountCents, 'Recorded while settling');
+      await api.recordShuttlePurchase(count, amountCents, 'Recorded while settling', undefined, submission.idFor([count, amountCents]));
+      submission.reset();
       onRecorded();
     } finally {
       setIsSaving(false);

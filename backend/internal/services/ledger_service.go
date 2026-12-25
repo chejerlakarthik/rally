@@ -213,8 +213,12 @@ func (s *LedgerService) ClubAccountID(tx *gorm.DB, kind models.AccountKind) (uui
 // EnsurePlayerAccount creates a member's account if they do not have one yet.
 // Idempotent, so it is safe to call on every approval path.
 func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid.UUID, error) {
+	return ensurePlayerAccount(database.DB, userID, name)
+}
+
+func ensurePlayerAccount(db *gorm.DB, userID uuid.UUID, name string) (uuid.UUID, error) {
 	var account models.Account
-	err := database.DB.Where("user_id = ?", userID).First(&account).Error
+	err := db.Where("user_id = ?", userID).First(&account).Error
 	if err == nil {
 		return account.ID, nil
 	}
@@ -227,8 +231,15 @@ func (s *LedgerService) EnsurePlayerAccount(userID uuid.UUID, name string) (uuid
 		UserID: &userID,
 		Name:   name,
 	}
-	if err := database.DB.Create(&account).Error; err != nil {
-		return uuid.Nil, err
+	result := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}}, DoNothing: true}).Create(&account)
+	if result.Error != nil {
+		return uuid.Nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		account = models.Account{}
+		if err := db.Where("user_id = ?", userID).First(&account).Error; err != nil {
+			return uuid.Nil, err
+		}
 	}
 	return account.ID, nil
 }
@@ -277,13 +288,23 @@ func (s *LedgerService) BalanceOfUser(userID uuid.UUID) (int64, error) {
 	return balance, err
 }
 
+// displayNameSQL is models.User.DisplayName in SQL, for a users row under the
+// given alias: the nickname, else the first word of the name, each with any
+// email address cut at "@" first (models.WithoutAddress). It yields NULL when
+// the join found no user, so it can sit inside a COALESCE.
+func displayNameSQL(alias string) string {
+	return fmt.Sprintf(
+		`COALESCE(NULLIF(btrim(split_part(%[1]s.nickname, '@', 1)), ''), split_part(btrim(split_part(%[1]s.name, '@', 1)), ' ', 1))`,
+		alias)
+}
+
 // AllPlayerBalances lists every approved member with their balance, including
 // members who have never transacted — an empty row is information too.
 func (s *LedgerService) AllPlayerBalances() ([]PlayerBalance, error) {
 	var balances []PlayerBalance
 	err := database.DB.Raw(`
 		SELECT u.id AS user_id,
-		       COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1)) AS name,
+		       `+displayNameSQL("u")+` AS name,
 		       u.profile_picture,
 		       COALESCE(SUM(e.amount_cents), 0) AS balance_cents
 		FROM users u
@@ -291,7 +312,7 @@ func (s *LedgerService) AllPlayerBalances() ([]PlayerBalance, error) {
 		LEFT JOIN ledger_entries e ON e.account_id = a.id
 		WHERE u.membership_status = ?
 		GROUP BY u.id, u.nickname, u.name, u.profile_picture
-		ORDER BY COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1))
+		ORDER BY `+displayNameSQL("u")+`
 	`, models.MembershipApproved).Scan(&balances).Error
 	return balances, err
 }
@@ -341,7 +362,11 @@ func (s *LedgerService) BalanceOfKind(tx *gorm.DB, kind models.AccountKind) (int
 // --- recording money ------------------------------------------------------
 
 // CashInput describes money moving between the club's bank and a member.
+//
+// RequestID is the submission key (see postCreate). Every HTTP create supplies
+// one; only in-process callers that cannot be retried by a client leave it nil.
 type CashInput struct {
+	RequestID   uuid.UUID
 	UserID      uuid.UUID
 	AmountCents int64
 	OccurredAt  time.Time
@@ -354,16 +379,16 @@ type CashInput struct {
 // The cash arrives in the bank and the member gains credit of the same amount:
 // the club now holds their money and owes them the value of it.
 func (s *LedgerService) RecordTopup(in CashInput) (*models.Transaction, error) {
-	return s.recordCash(in, models.TxnPlayerTopup, 1)
+	return s.recordCash(in, models.TxnPlayerTopup, models.MoneyOperationRecordTopup, 1)
 }
 
 // RecordWithdrawal records the club paying a member back — settling up with
 // someone who is leaving, or refunding an overpayment.
 func (s *LedgerService) RecordWithdrawal(in CashInput) (*models.Transaction, error) {
-	return s.recordCash(in, models.TxnWithdrawal, -1)
+	return s.recordCash(in, models.TxnWithdrawal, models.MoneyOperationRecordWithdrawal, -1)
 }
 
-func (s *LedgerService) recordCash(in CashInput, kind models.TransactionKind, sign int64) (*models.Transaction, error) {
+func (s *LedgerService) recordCash(in CashInput, kind models.TransactionKind, action models.MoneyOperationAction, sign int64) (*models.Transaction, error) {
 	if in.AmountCents <= 0 {
 		return nil, errors.New("ledger: amount must be greater than zero")
 	}
@@ -378,7 +403,17 @@ func (s *LedgerService) recordCash(in CashInput, kind models.TransactionKind, si
 	}
 
 	amount := sign * in.AmountCents
-	return s.Post(PostInput{
+	return s.postCreate(keyedCreate{
+		RequestID: in.RequestID,
+		Action:    action,
+		Contents: map[string]any{
+			"user_id":      in.UserID,
+			"amount_cents": in.AmountCents,
+			"occurred_at":  submittedInstant(in.OccurredAt),
+			"description":  in.Description,
+		},
+		MemberIDs: []uuid.UUID{in.UserID},
+	}, PostInput{
 		Kind:        kind,
 		Description: in.Description,
 		OccurredAt:  in.OccurredAt,
@@ -391,8 +426,10 @@ func (s *LedgerService) recordCash(in CashInput, kind models.TransactionKind, si
 }
 
 // AssetPurchaseInput describes the club converting cash into something it will
-// consume later — credit at the venue, or shuttles.
+// consume later — credit at the venue, or shuttles. RequestID is the submission
+// key, as on CashInput.
 type AssetPurchaseInput struct {
+	RequestID   uuid.UUID
 	AmountCents int64
 	Units       int // shuttles only
 	OccurredAt  time.Time
@@ -419,7 +456,17 @@ func (s *LedgerService) RecordCourtCreditPurchase(in AssetPurchaseInput) (*model
 		return nil, err
 	}
 
-	return s.Post(PostInput{
+	return s.postCreate(keyedCreate{
+		RequestID: in.RequestID,
+		Action:    models.MoneyOperationRecordCourtCreditPurchase,
+		// Units are ignored for court credit, so they are not part of what the key
+		// is bound to either.
+		Contents: map[string]any{
+			"amount_cents": in.AmountCents,
+			"occurred_at":  submittedInstant(in.OccurredAt),
+			"description":  in.Description,
+		},
+	}, PostInput{
 		Kind:        models.TxnCourtCreditPurchase,
 		Description: in.Description,
 		OccurredAt:  in.OccurredAt,
@@ -453,7 +500,16 @@ func (s *LedgerService) RecordShuttlePurchase(in AssetPurchaseInput) (*models.Tr
 	}
 
 	units := in.Units
-	return s.Post(PostInput{
+	return s.postCreate(keyedCreate{
+		RequestID: in.RequestID,
+		Action:    models.MoneyOperationRecordShuttlePurchase,
+		Contents: map[string]any{
+			"amount_cents": in.AmountCents,
+			"units":        in.Units,
+			"occurred_at":  submittedInstant(in.OccurredAt),
+			"description":  in.Description,
+		},
+	}, PostInput{
 		Kind:        models.TxnShuttlePurchase,
 		Description: in.Description,
 		OccurredAt:  in.OccurredAt,
@@ -635,6 +691,12 @@ type reversalOptions struct {
 // as if the original had never been there (spec 018). Reversals posted before
 // that rule keep the date they were recorded with.
 func (s *LedgerService) reverseTransactionWithin(tx *gorm.DB, transactionID uuid.UUID, createdBy uuid.UUID, opts reversalOptions) (*models.Transaction, error) {
+	// The row lock is what makes the already-reversed check below sound. Two
+	// concurrent reversals of one transaction queue here; the second resumes only
+	// after the first commits, so its count sees that reversal and it is refused
+	// the same way a sequential retry is. Without the lock both would pass the
+	// count and the loser would fail on the unique index instead, as a raw
+	// database error. TestConcurrentTransactionReversalsPostExactlyOne holds this.
 	var original models.Transaction
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Entries").First(&original, "id = ?", transactionID).Error; err != nil {
 		return nil, err

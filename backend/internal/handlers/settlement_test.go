@@ -3,7 +3,9 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
@@ -33,13 +35,13 @@ func pastSession(t *testing.T, h *harness, admin *models.User) *models.Session {
 
 	// Fund the club so settlement is not the thing that runs it dry.
 	h.as(admin).post("/api/admin/transactions/topup", map[string]any{
-		"user_id": admin.ID.String(), "amount_cents": 100000,
+		"request_id": uuid.NewString(), "user_id": admin.ID.String(), "amount_cents": 100000,
 	}).expect(http.StatusCreated)
 	h.as(admin).post("/api/admin/transactions/court-credit", map[string]any{
-		"amount_cents": 50000,
+		"request_id": uuid.NewString(), "amount_cents": 50000,
 	}).expect(http.StatusCreated)
 	h.as(admin).post("/api/admin/transactions/shuttle-purchase", map[string]any{
-		"units": 24, "amount_cents": 10000,
+		"request_id": uuid.NewString(), "units": 24, "amount_cents": 10000,
 	}).expect(http.StatusCreated)
 
 	return &session
@@ -113,6 +115,7 @@ func TestSettleSessionChargesTheParticipants(t *testing.T) {
 	}
 	path := fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID)
 
+	body = reviewedSettlement(t, h, admin, session.ID, body)
 	h.as(admin).post(path, body).expect(http.StatusCreated)
 
 	var balance struct {
@@ -154,8 +157,10 @@ func TestSettleReportsAShuttleShortfallWithNumbers(t *testing.T) {
 	body := map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}
-	failure := h.as(admin).
-		post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), body).
+	// No preview exists to review: costing fails with this same shortfall. The
+	// fingerprint is well-formed so the request reaches costing.
+	body["expected_preview"] = strings.Repeat("0", 64)
+	failure := h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), body).
 		expect(http.StatusUnprocessableEntity).ledgerError()
 
 	if failure.Code != "shuttle_stock_short" {
@@ -178,10 +183,7 @@ func TestSettleRefusesACancelledSession(t *testing.T) {
 	database.DB.Model(&models.Session{}).Where("id = ?", session.ID).
 		Update("status", models.SessionStatusCancelled)
 
-	failure := h.as(admin).post(
-		fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID),
-		map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}},
-	).expect(http.StatusUnprocessableEntity).ledgerError()
+	failure := settleReviewed(t, h, admin, session.ID, map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).expect(http.StatusUnprocessableEntity).ledgerError()
 
 	if failure.Code != "not_settleable" {
 		t.Errorf("code = %q, want not_settleable", failure.Code)
@@ -196,7 +198,7 @@ func TestSessionHistoryIncludesUnsettledSessions(t *testing.T) {
 	player := makePlayer(t)
 	settled := pastSession(t, h, admin)
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", settled.ID), map[string]any{
+	settleReviewed(t, h, admin, settled.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 
@@ -250,7 +252,7 @@ func TestSessionSettlementIsReadableByAnyMember(t *testing.T) {
 	other := makePlayer(t)
 	session := pastSession(t, h, admin)
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 
@@ -308,7 +310,7 @@ func TestReverseSettlementAllowsResettling(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated).decode(&created)
 
@@ -323,7 +325,7 @@ func TestReverseSettlementAllowsResettling(t *testing.T) {
 		t.Errorf("balance after reversal = %d, want 0", balance.BalanceCents)
 	}
 
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}},
 	}).expect(http.StatusCreated)
 }
@@ -345,10 +347,15 @@ func TestHistoricalSettlementQueryKeepsOriginalAfterReversal(t *testing.T) {
 		Settlement models.Settlement `json:"settlement"`
 	}
 	body := map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}
-	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated).decode(&first)
+	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated).decode(&first)
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", nil).expect(http.StatusBadRequest)
+	// A readable body with no reason is refused by the reason rule, not the decoder.
+	if got := h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{}).
+		expect(http.StatusBadRequest).ledgerError(); got.Code != "reason_required" {
+		t.Errorf("code = %q, want reason_required", got.Code)
+	}
 	h.as(admin).post("/api/admin/settlements/"+first.Settlement.ID.String()+"/reverse", map[string]any{"reason": "wrong night"}).expect(http.StatusCreated)
-	h.as(admin).post("/api/admin/sessions/"+session.ID.String()+"/settle", body).expect(http.StatusCreated)
+	settleReviewed(t, h, admin, session.ID, body).expect(http.StatusCreated)
 	var original services.SettlementView
 	path := "/api/sessions/" + session.ID.String() + "/settlement?settlement_id=" + first.Settlement.ID.String()
 	h.as(player).get(path).expect(http.StatusOK).decode(&original)
@@ -369,7 +376,7 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 	var created struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
+	settleReviewed(t, h, admin, session.ID, input).
 		expect(http.StatusCreated).decode(&created)
 	var inverse models.Transaction
 	h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
@@ -397,7 +404,7 @@ func TestGenericSessionReversalAllowsResettling(t *testing.T) {
 	if body.Code != "not_correctable" {
 		t.Fatalf("unexpected inverse reversal code: %s", body.Code)
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
+	settleReviewed(t, h, admin, session.ID, input).
 		expect(http.StatusCreated)
 	// An old transaction must not undo the newly settled version.
 	body = h.as(admin).post(fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID), map[string]any{"reason": "again", "request_id": uuid.NewString()}).
@@ -418,8 +425,7 @@ func TestReversalRoutesRequireApprovedAdmin(t *testing.T) {
 	var created struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID),
-		map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).
+	settleReviewed(t, h, admin, session.ID, map[string]any{"lines": []map[string]any{{"user_id": player.ID.String(), "in_base": true}}}).
 		expect(http.StatusCreated).decode(&created)
 	paths := []string{
 		fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID),
@@ -495,4 +501,53 @@ func TestHourlySettlementBindsReviewToSelectedHours(t *testing.T) {
 	}
 	guest["hours_played"] = []int{1}
 	h.as(admin).post(path+"/settle", body).expect(http.StatusCreated)
+}
+
+func TestSessionHistoryFiltersByPlayDateAndRejectsBadDates(t *testing.T) {
+	h := newHarness(t)
+	admin := makeAdmin(t)
+	player := makePlayer(t)
+	for _, date := range []string{"2024-11-10", "2024-11-12", "2024-11-14"} {
+		day, err := time.Parse("2006-01-02", date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := services.NewSessionService().CreateSession(services.CreateSessionInput{
+			Title: "Game " + date, SessionDate: day, StartTime: "20:00", EndTime: "22:00", Courts: 1, CreatedBy: admin.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var body struct {
+		Items []struct {
+			Title string `json:"title"`
+		} `json:"items"`
+		Total int64 `json:"total"`
+	}
+	h.as(player).get("/api/sessions/history?from=2024-11-11&to=2024-11-12").expect(http.StatusOK).decode(&body)
+	if body.Total != 1 || len(body.Items) != 1 || body.Items[0].Title != "Game 2024-11-12" {
+		t.Fatalf("filtered history = %+v", body)
+	}
+	h.as(player).get("/api/sessions/history?from=2024-11-12&to=2024-11-12&limit=1&offset=1").expect(http.StatusOK).decode(&body)
+	if body.Total != 1 || len(body.Items) != 0 {
+		t.Fatalf("page past the end of a filter = %+v", body)
+	}
+	h.as(player).get("/api/sessions/history?from=&to=").expect(http.StatusOK).decode(&body)
+	if body.Total != 3 {
+		t.Fatalf("empty filters must not filter: %+v", body)
+	}
+
+	for _, query := range []string{
+		"from=12-11-2024", "to=2024-13-01", "from=2024-11-12T00:00:00Z", "to=yesterday", "from=2024-02-30",
+		"from=2024-11-13&to=2024-11-12",
+	} {
+		var failure struct {
+			Code string `json:"code"`
+		}
+		h.as(player).get("/api/sessions/history?" + query).expect(http.StatusBadRequest).decode(&failure)
+		if failure.Code != "bad_request" {
+			t.Errorf("%s: code = %q, want bad_request", query, failure.Code)
+		}
+	}
 }

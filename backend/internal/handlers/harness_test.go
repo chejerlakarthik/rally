@@ -60,6 +60,8 @@ func newHarness(t *testing.T) *harness {
 	authHandler := NewAuthHandler(userService, services.NewAuth0Service(""))
 
 	r := gin.New()
+	// Mirrors newEngine in cmd/server, where NoStore is the first middleware.
+	r.Use(middleware.NoStore())
 	r.Use(gin.Recovery())
 
 	// Stands in for AuthMiddleware: puts the current user on the context.
@@ -152,26 +154,37 @@ func (h *harness) as(user *models.User) *harness {
 }
 
 type response struct {
-	t    *testing.T
-	Code int
-	Body []byte
+	t      *testing.T
+	Code   int
+	Body   []byte
+	Header http.Header
 }
 
 func (h *harness) request(method, path string, body any) *response {
 	h.t.Helper()
 
-	var reader *bytes.Reader
+	var raw []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		var err error
+		raw, err = json.Marshal(body)
 		if err != nil {
 			h.t.Fatalf("failed to marshal request body: %v", err)
 		}
-		reader = bytes.NewReader(raw)
-	} else {
-		reader = bytes.NewReader(nil)
 	}
+	return h.send(method, path, raw)
+}
 
-	req, err := http.NewRequest(method, path, reader)
+// postRaw sends the bytes exactly as given, so a test can send a body that
+// json.Marshal could never produce: broken JSON, or content after the value.
+func (h *harness) postRaw(path, body string) *response {
+	h.t.Helper()
+	return h.send(http.MethodPost, path, []byte(body))
+}
+
+func (h *harness) send(method, path string, raw []byte) *response {
+	h.t.Helper()
+
+	req, err := http.NewRequest(method, path, bytes.NewReader(raw))
 	if err != nil {
 		h.t.Fatalf("failed to build request: %v", err)
 	}
@@ -180,7 +193,7 @@ func (h *harness) request(method, path string, body any) *response {
 	w := httptest.NewRecorder()
 	h.router.ServeHTTP(w, req)
 
-	return &response{t: h.t, Code: w.Code, Body: w.Body.Bytes()}
+	return &response{t: h.t, Code: w.Code, Body: w.Body.Bytes(), Header: w.Header()}
 }
 
 func (h *harness) get(path string) *response { return h.request(http.MethodGet, path, nil) }
@@ -235,6 +248,14 @@ func makeUser(t *testing.T, role models.UserRole, status models.MembershipStatus
 	}
 	if err := database.DB.Create(&user).Error; err != nil {
 		t.Fatalf("failed to create user: %v", err)
+	}
+	// Approval/invitation creates a player account in the application. Keep
+	// approved HTTP fixtures chargeable too; profile edits must not repair a
+	// deliberately inconsistent membership as a side effect.
+	if user.IsApproved() {
+		if _, err := services.NewLedgerService().EnsurePlayerAccount(user.ID, user.DisplayName()); err != nil {
+			t.Fatalf("failed to create member account: %v", err)
+		}
 	}
 	return &user
 }

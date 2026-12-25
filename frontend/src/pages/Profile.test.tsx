@@ -79,6 +79,26 @@ describe('Profile page', () => {
     expect(refreshUser).not.toHaveBeenCalled();
   });
 
+  it("shows the server's own words when a nickname holds an email address", async () => {
+    const message = 'a nickname cannot contain an email address or the @ sign';
+    vi.mocked(api.updateMe).mockRejectedValue({ response: { data: { error: message } } });
+
+    render(<Profile />);
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(refreshUser).not.toHaveBeenCalled();
+  });
+
+  it('links every field label to its input', () => {
+    render(<Profile />);
+
+    // A label with no htmlFor leaves the input without an accessible name.
+    expect(screen.getByLabelText('Email')).toHaveValue('jane@example.com');
+    expect(screen.getByLabelText('Nickname')).toHaveValue('');
+    expect(screen.getByLabelText('Phone Number')).toHaveValue('+61400000000');
+  });
+
   it('renders nothing until the user is known', () => {
     vi.mocked(useAuth).mockReturnValue({ user: null, refreshUser } as unknown as ReturnType<typeof useAuth>);
 

@@ -11,8 +11,8 @@ Updated 24 December 2026.
 - [x] Reviewed native-session and shared-expense amendments and reversals, retained
   valuations, correction history and expandable shared expense shares shipped in #143.
   [Amendment spec](../018-transaction-amend/spec.md)
-- [ ] Reviewed top-up correction of member, amount, date and note.
-- [ ] Sessions and Shared expenses ledger type filters. All and Top-ups are available.
+- [x] Reviewed native top-up correction of member, amount, date and note, with exact reversal.
+- [x] All, Sessions, Top-ups and Shared expenses ledger type filters.
 
 The October–November checklist below records the original implementation proposal. Its
 checkboxes preserve the status of that proposal. Use the delivery status above and
@@ -20,6 +20,11 @@ checkboxes preserve the status of that proposal. Use the delivery status above a
 Spec 018 supersedes the earlier amendment design for settlements and shared expenses.
 
 ## Historical implementation plan
+
+**Next packet:** F002 — serialized role/status changes and last-admin safety, after
+F001 merges. F001 implementation and local validation are complete; see
+[f001-profile-field-ownership.md](f001-profile-field-ownership.md) and the
+[packet checklist](foundation-work-packets.md).
 
 ## Specification — done
 
