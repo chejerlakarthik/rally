@@ -9,7 +9,8 @@ const palettes = {
   green: colors.green, orange: colors.orange, red: colors.red,
   sky: colors.sky, violet: colors.violet,
 };
-const darkVariables = {};
+// Exported so the contrast test can read the dark-theme values.
+export const darkVariables = {};
 
 function themedColor(name, light, dark) {
   const rgb = hex => hex.slice(1).match(/../g).map(channel => parseInt(channel, 16)).join(' ');

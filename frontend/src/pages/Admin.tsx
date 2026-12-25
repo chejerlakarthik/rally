@@ -384,7 +384,7 @@ export default function Admin() {
           <button
             onClick={handleSendAnnouncement}
             disabled={isSendingAnnouncement || !announcementForm.title.trim() || !announcementForm.body.trim()}
-            className="bg-secondary-500 text-white px-6 py-2 rounded-lg font-medium hover:bg-secondary-600 transition-colors disabled:opacity-50 flex items-center gap-2"
+            className="bg-secondary-700 text-white px-6 py-2 rounded-lg font-medium hover:bg-secondary-800 transition-colors disabled:opacity-50 flex items-center gap-2"
           >
             {isSendingAnnouncement ? (
               <Loader2 className="w-4 h-4 animate-spin" />
