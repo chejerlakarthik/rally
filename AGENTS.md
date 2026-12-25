@@ -145,6 +145,13 @@ simultaneous settle attempts produce exactly one settlement.
 3. `middleware.RequireApproved()` — checks `membership_status = approved`
 4. `middleware.RequireAdmin()` — checks `role = admin`
 
+`middleware.NoStore` runs before all of these, first on the engine. It sets
+`Cache-Control: no-store` on every response a handler or middleware writes, including aborts,
+panics and unknown paths. Gin's own trailing-slash redirect (a 301 with only a `Location`
+header) is sent before middleware runs and does not carry it.
+A route that may be cached must replace the header itself and be listed in
+`cacheableAPIRoutes` (`no_store_route_table_test.go`).
+
 **Route group nesting:**
 ```
 /api                        → public (club info, OpenAPI docs)
@@ -180,6 +187,20 @@ handler chain at registration time, so using the wrong group silently skips the 
   blocks removal until the admin assigns a replacement payer. Guest saves lock the payer
   before the session so removal cannot race a new guest assignment. Once all checks pass,
   removal cancels the member's upcoming RSVPs, promoting from the waitlist.
+  Both role routes (`PUT /admin/users/:id/role` and the role field of `PUT /admin/users/:id`)
+  share `roleChange`: it refuses to demote the last approved admin and to promote a member
+  who is not approved. Exactly three paths can take an approved admin away, and only these
+  take the admin roster advisory lock (`lockAdminRoster`): `UpdateUserRole`, a role edit in
+  `UpdateMemberDetails`, and `RemoveMember`. They take it after the `transactions` table
+  intent and before any user row, and count admins inside that transaction. The other
+  status paths (`ApproveJoinRequest`, `RejectJoinRequest`, `ReinstateMember`, invite
+  adoption) do not take the lock. Each is one conditional update of its own columns
+  (`writeMemberColumns`) that applies only while the row is still pending, still removed,
+  or still an unclaimed invite, so none can touch an approved admin or write back a stale
+  role. Invite adoption writes role and status only in the `ADMIN_EMAIL` branch. Never
+  `Save` a whole user row. A new write that can take an approved admin away must use the
+  roster lock and `guardLastAdmin`. `DEPLOY.md` has the operator recovery steps for a club
+  with no usable admin.
 - `NotificationService`: persists member notification history and durable outbox intent in the originating transaction; the private OIDC-authenticated notification worker drains per-device attempts with bounded retries, provider TTLs and delivery-state accounting. FCM uses the configured Firebase project and Cloud Run Application Default Credentials, or explicit local credentials. Automatic member email alerts are not a channel; SendGrid remains only for explicit invitations. The browser uses a dedicated push-worker scope and embeds public Firebase config during the build.
 - `Notification worker`: Cloud Scheduler invokes the private Cloud Run worker every twelve hours. A separate health check follows two minutes later. The worker queues RSVP reminders at 96 and 60 elapsed hours before session start only for members without an RSVP, drains durable delivery work, and reports backlog/terminal failures. The stored session deadline controls eligibility. Club defaults and per-session overrides remain configurable (initial default: 50 hours). The API no longer runs the legacy reminder scheduler. Settlement charges, low/negative balance alerts, admin nudges, announcements and cancellations enter the same outbox; the public API never sends these automatically.
 - `InvitationService`: admin-only preview and explicit send/resend for approved members who have not signed in. Preview and send share an escaped HTML template. `InvitationDelivery` records provider acceptance, failure, or uncertainty, never claims inbox delivery, and separates test attempts. Request IDs and a one-minute per-address cooldown prevent duplicate submissions. Member sends obey both notification stops. `INVITATION_TEST_EMAILS_ENABLED=true` permits only explicit test copies to the signed-in admin while those stops remain active. It defaults to false. No send occurs when adding a member or opening a preview.

@@ -62,14 +62,14 @@ export default function RSVPButton({
       icon: queueing ? Hourglass : Check,
       label: inLabel,
       activeClass: isWaitlisted
-        ? 'bg-amber-500 text-white border-amber-500'
-        : 'bg-green-600 text-white border-green-600',
+        ? 'bg-amber-700 text-white border-amber-700'
+        : 'bg-green-700 text-white border-green-700',
     },
     {
       status: 'maybe',
       icon: HelpCircle,
       label: 'Maybe',
-      activeClass: 'bg-amber-500 text-white border-amber-500',
+      activeClass: 'bg-amber-700 text-white border-amber-700',
     },
     {
       status: 'out',
@@ -87,6 +87,8 @@ export default function RSVPButton({
         const isDisabled = disabled || (status === 'in' && inDisabled);
         const isLoadingThis = loadingStatus === status;
 
+        // Disabled buttons keep full-opacity colours so the label stays readable:
+        // a grey fill marks an unavailable choice, and a locked answer keeps its fill.
         return (
           <button
             key={status}
@@ -98,9 +100,11 @@ export default function RSVPButton({
               min-w-0 flex-1 flex flex-col sm:flex-row items-center justify-center gap-2 px-2 sm:px-4 py-3 rounded-lg border-2 text-xs sm:text-base font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-700 focus-visible:ring-offset-2
               ${isActive
                 ? activeClass
-                : 'border-slate-300 text-slate-600 hover:border-slate-400 hover:bg-slate-50'
+                : isDisabled
+                  ? 'border-slate-200 bg-slate-100 text-slate-600'
+                  : 'border-slate-300 text-slate-600 hover:border-slate-400 hover:bg-slate-50'
               }
-              ${isDisabled ? 'opacity-50 cursor-not-allowed' : ''}
+              ${isDisabled ? 'cursor-not-allowed' : ''}
             `}
           >
             {isLoadingThis ? (

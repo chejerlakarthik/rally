@@ -241,3 +241,49 @@ describe('Confirmed club summary', () => {
     expect(screen.getByText('Confirmed club · Confirmed venue')).toBeVisible();
   });
 });
+
+describe('Failed reads and actions', () => {
+  it('shows a load failure with Retry instead of an empty request list', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(api.listJoinRequests).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(api.listJoinRequests).mockResolvedValue([{ id: 'alice', name: 'Alice Test', email: 'alice@example.invalid' }] as never);
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load join requests and club settings.');
+    expect(screen.queryByText('No pending join requests')).not.toBeInTheDocument();
+    expect(screen.queryByText('(0 pending)')).not.toBeInTheDocument();
+    // An unloaded form must not be saved over the real settings.
+    expect(screen.getByRole('button', { name: 'Save Club Settings' })).toBeDisabled();
+    expect(api.listJoinRequests).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('button', { name: 'Approve Alice' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Club Settings' })).toBeEnabled();
+  });
+
+  it.each([
+    ['Approve', 'approve', 'approveJoinRequest'],
+    ['Reject', 'reject', 'rejectJoinRequest'],
+  ] as const)('tells the admin when %s fails and keeps the request', async (label, verb, method) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(api.listJoinRequests).mockResolvedValue([{ id: 'alice', name: 'Alice Test', email: 'alice@example.invalid' }] as never);
+    vi.mocked(api[method]).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(api[method]).mockResolvedValue(undefined as never);
+    const user = userEvent.setup();
+    renderPage(false);
+
+    await user.click(await screen.findByRole('button', { name: `${label} Alice` }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(`Could not ${verb} Alice. Please try again.`);
+    const retry = screen.getByRole('button', { name: `${label} Alice` });
+    expect(retry).toBeEnabled();
+
+    await user.click(retry);
+
+    expect(await screen.findByText('No pending join requests')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

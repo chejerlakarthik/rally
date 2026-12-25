@@ -168,7 +168,7 @@ func newExposureScenario(t *testing.T) *exposureScenario {
 	var settled struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(s.admin.user).post("/api/admin/sessions/"+s.past.ID.String()+"/settle", map[string]any{"lines": lines}).
+	settleReviewed(t, h, s.admin.user, s.past.ID, map[string]any{"lines": lines}).
 		expect(http.StatusCreated).decode(&settled)
 	s.settlementTxn = settled.Settlement.TransactionID.String()
 
