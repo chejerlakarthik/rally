@@ -379,3 +379,17 @@ it('shows a retry message for a network failure', async () => {
   await userEvent.click(await screen.findByRole('button', { name: /i'm in/i }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your RSVP. Please try again.');
 });
+
+// KAR-11: an offline write fails in front of the member and is not kept for
+// later. There is no request queue in the page or in the service worker (see
+// pwa-worker.test.ts), so the RSVP is sent again only if the member does it.
+it('reports an RSVP that could not be sent while offline and does not replay it', async () => {
+  const offline = Object.assign(new Error('Network Error'), { isAxiosError: true, code: 'ERR_NETWORK' });
+  vi.mocked(api.createRSVP).mockRejectedValueOnce(offline);
+  loads(makeSession());
+  renderPage();
+  await userEvent.click(await screen.findByRole('button', { name: /i'm in/i }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your RSVP. Please try again.');
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(api.createRSVP).toHaveBeenCalledTimes(1);
+});
