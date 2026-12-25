@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, ReactNode } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import { api } from '../services/api';
+import { claimDeviceForMember, clearMemberData } from '../services/member-data';
 import { AuthContext, type AuthContextType } from './auth-context';
 import type { User } from '../types';
 import { safeAuthReturn } from './auth-redirect';
@@ -60,6 +61,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         auth0User.picture || ''
       );
 
+      // KAR-11: a different account must not find the previous member's data.
+      if (auth0User.sub) await claimDeviceForMember(auth0User.sub);
       try { await preparePushAccount(response.user.id); }
       catch { throw new Error('Could not remove the previous account’s push registration from this device. Retry sign-in to finish device cleanup.'); }
       setUser(response.user);
@@ -113,11 +116,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api.setAccessToken(null);
     setUser(null);
     setIsViewingAsMember(false);
-    auth0Logout({
+    // KAR-11: remove saved responses before the redirect unloads the page.
+    void clearMemberData().finally(() => auth0Logout({
       logoutParams: {
         returnTo: window.location.origin,
       },
-    });
+    }));
   };
 
   // This changes presentation only. The server still authorizes every request

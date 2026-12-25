@@ -1,9 +1,12 @@
 package handlers
 
 import (
+<<<<<<< HEAD
 	"errors"
 	"fmt"
 	"io"
+=======
+>>>>>>> origin/main
 	"net/http"
 	"time"
 
@@ -45,6 +48,32 @@ type settlementRequest struct {
 		InExtra     bool   `json:"in_extra"`
 		Comped      bool   `json:"comped"`
 	} `json:"lines"`
+}
+
+// maxSettlementBody bounds the settlement routes. A full roster of lines is a
+// few kilobytes.
+const maxSettlementBody = 64 << 10
+
+// settlementBody is the body rule for the settlement routes. Unknown fields
+// stay accepted: the reversal form sends a request_id this route does not read,
+// and an installed copy of the web app may be older than the server.
+func settlementBody(allowEmpty bool) jsonBodyRule {
+	return jsonBodyRule{limit: maxSettlementBody, allowEmpty: allowEmpty, allowUnknownFields: true}
+}
+
+// isPreviewFingerprint reports whether s has the shape of a preview
+// fingerprint: 64 lowercase hex characters. Whether it is the current one is
+// for the service to decide, under the session lock.
+func isPreviewFingerprint(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (r settlementRequest) toInput(sessionID, settledBy uuid.UUID) (services.SettleInput, error) {
@@ -105,8 +134,9 @@ func (h *SettlementHandler) PreviewSettlement(c *gin.Context) {
 	}
 
 	var req settlementRequest
-	// A bare GET-style preview with no body is valid: it returns the default.
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+	// The explicit read rule: a preview with no body is valid and returns the
+	// default. Anything that is sent must still be one whole JSON value.
+	if err := decodeJSONBody(c, &req, settlementBody(true)); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid settlement input."})
 		return
 	}
@@ -140,8 +170,15 @@ func (h *SettlementHandler) SettleSession(c *gin.Context) {
 	}
 
 	var req settlementRequest
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(c, &req, settlementBody(false)); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid settlement input."})
+		return
+	}
+	// Required here, not in SettlementService.Settle: the seed and the amend
+	// path call the service with no fingerprint on purpose, and this handler is
+	// the only way a request body reaches Settle with one the caller chose.
+	if !isPreviewFingerprint(req.ExpectedPreview) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "preview_required", "message": "Review the settlement preview before settling."})
 		return
 	}
 
@@ -182,7 +219,7 @@ func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 	}
 
 	var req reverseRequest
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(c, &req, settlementBody(false)); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Invalid reversal input."})
 		return
 	}

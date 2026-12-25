@@ -1020,6 +1020,11 @@ paths:
       tags: ["Admin: Members"]
       summary: Update a user's role
       operationId: updateUserRole
+      description: >-
+        Refused with 400 when the change would leave the club with no approved
+        admin, or when it would give the admin role to a member whose membership
+        is not approved. The member-edit route applies the same rules to its
+        role field.
       parameters:
         - $ref: "#/components/parameters/UserId"
       requestBody:
@@ -1875,7 +1880,7 @@ paths:
         "201":
           $ref: "#/components/responses/TransactionCreated"
         "400":
-          description: reason_required or invalid_input.
+          description: reason_required or invalid_input, or bad_request when the body is empty or is not exactly one valid JSON object.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -1950,7 +1955,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AmendResult" }
         "400":
-          description: reason_required or invalid_input.
+          description: reason_required or invalid_input, or bad_request when the body is empty or is not exactly one valid JSON object.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LedgerError" }
@@ -2447,6 +2452,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SettlementPreview"
+        "400":
+          description: >
+            bad_request: the body is broken JSON, has a field of the wrong type,
+            or has content after the JSON value. A request with no body is valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "422":
           $ref: "#/components/responses/LedgerUnprocessable"
         "403":
@@ -2460,15 +2472,23 @@ paths:
         Draws the court cost from credit, the shuttles from stock, and charges
         each participant — in one atomic operation. Never touches the bank: that
         cash moved when members topped up and when the club bought credit and
-        shuttles. Refused if the session is already settled.
+        shuttles. Refused if the session is already settled. The body is the
+        previewed request plus expected_preview, the fingerprint that preview
+        returned. Under the session and account locks the server costs the
+        session again and rejects a fingerprint that no longer matches with 409
+        preview_changed. A rejected request writes nothing.
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SettlementRequest"
+              allOf:
+                - $ref: "#/components/schemas/SettlementRequest"
+                - type: object
+                  required: [expected_preview]
       responses:
         "201":
           description: Settled
@@ -2476,6 +2496,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SettlementPreview"
+        "400":
+          description: >
+            bad_request: the body is empty, is broken JSON, has a field of the
+            wrong type, or has content after the JSON value. preview_required:
+            expected_preview is missing or is not 64 lowercase hex characters.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "409":
           $ref: "#/components/responses/LedgerConflict"
         "422":
@@ -2499,6 +2527,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2509,6 +2538,14 @@ paths:
       responses:
         "201":
           $ref: "#/components/responses/TransactionCreated"
+        "400":
+          description: >
+            reason_required, or bad_request when the body is empty, is broken
+            JSON, has a field of the wrong type, or has content after the JSON
+            value. Nothing is posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "409":
           $ref: "#/components/responses/LedgerConflict"
         "403":
@@ -4476,7 +4513,7 @@ components:
         shuttles_per_hour: { type: number }
         per_hour: { type: boolean, description: Split by individual hour. Use this for the default RSVP preview. }
         actual_shuttles: { type: integer, minimum: 0, maximum: 200, description: Count for the whole session. Omit to estimate from the hourly rate. }
-        expected_preview: { type: string, description: Fingerprint of the preview approved by the admin. }
+        expected_preview: { type: string, pattern: "^[0-9a-f]{64}$", description: Fingerprint of the preview approved by the admin. Required to settle and ignored by preview. }
         lines:
           type: array
           items:

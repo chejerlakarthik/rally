@@ -1,14 +1,12 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/middleware"
 	"github.com/weekday-masters/backend/internal/services"
 	"gorm.io/gorm"
-	"io"
 	"net/http"
 )
 
@@ -91,18 +89,6 @@ func (h *ExpenseHandler) handle(c *gin.Context, confirm bool) {
 		return
 	}
 	c.JSON(200, preview)
-}
-func decodeBoundedJSON(c *gin.Context, target any, limit int64) error {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("expected one JSON object")
-	}
-	return nil
 }
 func respondExpenseError(c *gin.Context, err error) {
 	if _, ok := services.AsLedgerError(err); ok {
