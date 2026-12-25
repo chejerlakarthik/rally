@@ -1,12 +1,8 @@
 package handlers
 
 import (
-<<<<<<< HEAD
 	"errors"
 	"fmt"
-	"io"
-=======
->>>>>>> origin/main
 	"net/http"
 	"time"
 
