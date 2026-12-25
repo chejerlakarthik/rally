@@ -492,10 +492,15 @@ class ApiService {
     return response.data;
   }
 
-  async listSessionHistory(limit = 50, offset = 0): Promise<{ items: PastSession[]; total: number }> {
+  /** `from` and `to` are inclusive Sydney play dates as YYYY-MM-DD. An empty date sets no limit. */
+  async listSessionHistory(
+    limit = 50,
+    offset = 0,
+    { from, to }: { from?: string; to?: string } = {},
+  ): Promise<{ items: PastSession[]; total: number }> {
     const response = await this.client.get<{ items: PastSession[]; total: number }>(
       '/sessions/history',
-      { params: { limit, offset } }
+      { params: { limit, offset, ...(from ? { from } : {}), ...(to ? { to } : {}) } }
     );
     return { items: response.data.items ?? [], total: response.data.total ?? 0 };
   }
