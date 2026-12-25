@@ -3,10 +3,10 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import InvitationPanel from './InvitationPanel';
 import { api } from '../../services/api';
-import type { InvitationPreview, User } from '../../types';
+import type { InvitationPreview, AdminMember } from '../../types';
 
 vi.mock('../../services/api', () => ({ api: { previewInvitation: vi.fn(), sendInvitation: vi.fn() } }));
-const member = { id: 'member-1', name: 'Hari Prasad', email: 'hari@example.com', nickname: '' } as User;
+const member = { id: 'member-1', name: 'Hari Prasad', email: 'hari@example.com', nickname: '' } as AdminMember;
 const preview: InvitationPreview = {
   subject: 'Welcome to Rally', html: '<p>Hi Hari</p>', text: 'Hi Hari', login_url: 'https://rally.example/welcome',
   recipient_email: member.email, from_email: 'club@example.com', test_recipient: 'admin@example.com',

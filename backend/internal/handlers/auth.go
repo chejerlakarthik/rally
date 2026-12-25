@@ -54,7 +54,7 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 			return
 		}
 
-		c.JSON(http.StatusOK, gin.H{"user": updated, "is_new": false})
+		c.JSON(http.StatusOK, gin.H{"user": updated.Detail(), "is_new": false})
 		return
 	}
 
@@ -98,5 +98,5 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"user": registered, "is_new": isNew})
+	c.JSON(http.StatusOK, gin.H{"user": registered.Detail(), "is_new": isNew})
 }

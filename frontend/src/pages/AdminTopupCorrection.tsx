@@ -5,7 +5,7 @@ import { assistantError } from '../components/assistant/errors';
 import AmendChanges from '../components/money/AmendChanges';
 import { centsToInput, formatCents, parseDollarsToCents } from '../components/money/format';
 import { REASON_MAX, reasonError, useRequestId } from '../components/money/correction';
-import type { AmendPreview, AmendRequest, AmendSeed, User } from '../types';
+import type { AmendPreview, AmendRequest, AmendSeed, AdminMember } from '../types';
 
 export default function AdminTopupCorrection({ seed, reverse }: {
   seed: AmendSeed & { topup: NonNullable<AmendSeed['topup']> };
@@ -17,7 +17,7 @@ export default function AdminTopupCorrection({ seed, reverse }: {
   const [date, setDate] = useState(original.occurred_on);
   const [description, setDescription] = useState(original.description);
   const [reason, setReason] = useState('');
-  const [members, setMembers] = useState<User[]>([]);
+  const [members, setMembers] = useState<AdminMember[]>([]);
   const [memberListError, setMemberListError] = useState(false);
   const [memberListRetry, setMemberListRetry] = useState(0);
   const [preview, setPreview] = useState<AmendPreview | null>(null);

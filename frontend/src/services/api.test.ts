@@ -44,6 +44,21 @@ describe('request contracts', () => {
     });
   });
 
+  it('pages session history with offset and limit, and sends only the date filters that are set', async () => {
+    client.get.mockReturnValue(resolvesTo({ items: [{ session_id: 'p1' }], total: 75 }));
+
+    await expect(api.listSessionHistory()).resolves.toEqual({ items: [{ session_id: 'p1' }], total: 75 });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', { params: { limit: 50, offset: 0 } });
+
+    await api.listSessionHistory(50, 50, { from: '2026-07-01', to: '2026-09-30' });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', {
+      params: { limit: 50, offset: 50, from: '2026-07-01', to: '2026-09-30' },
+    });
+
+    await api.listSessionHistory(50, 0, { from: '', to: '2026-09-30' });
+    expect(client.get).toHaveBeenLastCalledWith('/sessions/history', { params: { limit: 50, offset: 0, to: '2026-09-30' } });
+  });
+
   it.each([
     ['getMe', () => api.getMe(), 'get', ['/users/me']],
     ['listMembers', () => api.listMembers(), 'get', ['/users']],

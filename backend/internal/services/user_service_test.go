@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -659,5 +660,64 @@ func TestFoundationF001AdminBootstrapHasAccountBeforeNextLogin(t *testing.T) {
 			}
 			foundationAccountName(t, user.ID, "Returning")
 		})
+	}
+}
+
+// KAR-15: a provider that has no name for someone sends their email address as
+// the name. A name is shown to every member, so the address is never stored,
+// on an ordinary registration or on the ADMIN_EMAIL bootstrap.
+func TestRegisterUser_NeverStoresAnAddressAsTheName(t *testing.T) {
+	requireDB(t)
+	us := NewUserService("boss@example.com")
+
+	plain, _, err := us.RegisterUser(&Auth0Profile{Sub: "auth0|plain", Email: "first.last@example.com", Name: "first.last@example.com", EmailVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Name != "first.last" || plain.Public().DisplayName != "first.last" {
+		t.Errorf("name %q display %q, want the part before the @", plain.Name, plain.Public().DisplayName)
+	}
+
+	// Nothing before the "@": no name is stored, and the club sees "Member".
+	nameless, _, err := us.RegisterUser(&Auth0Profile{Sub: "auth0|nameless", Email: "nameless@example.com", Name: "@handle", EmailVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nameless.Name != "" || nameless.Public().DisplayName != models.FallbackDisplayName {
+		t.Errorf("name %q display %q, want no name and the fallback", nameless.Name, nameless.Public().DisplayName)
+	}
+
+	boss, _, err := us.RegisterUser(&Auth0Profile{Sub: "auth0|boss", Email: "boss@example.com", Name: "boss@example.com", EmailVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var account models.Account
+	if err := database.DB.First(&account, "user_id = ?", boss.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if boss.Name != "boss" || account.Name != "boss" {
+		t.Errorf("bootstrap admin name %q account %q, want both cut at the @", boss.Name, account.Name)
+	}
+}
+
+// The SQL display name must agree with models.User.DisplayName, address cut
+// included, or one person shows under two names.
+func TestDisplayNameSQL_MatchesTheGoRule(t *testing.T) {
+	requireDB(t)
+	for i, tc := range []struct{ name, nickname string }{
+		{"Priya Raman", ""}, {"Priya Raman", "Pri"}, {"first.last@x.com", ""}, {"Jo Bloggs", "jo@x.com"},
+		{"Jo Bloggs", "@handle"}, {"Sam Lee @ Work", ""}, {"José Álvarez", ""}, {"Ronaldinho", " "},
+	} {
+		user := models.User{Auth0ID: fmt.Sprintf("auth0|sql-%d", i), Email: fmt.Sprintf("sql-%d@example.com", i), Name: tc.name, Nickname: tc.nickname}
+		if err := database.DB.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := database.DB.Raw("SELECT "+displayNameSQL("u")+" FROM users u WHERE u.id = ?", user.ID).Scan(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got != user.DisplayName() || strings.Contains(got, "@") {
+			t.Errorf("%q/%q: SQL %q, Go %q", tc.name, tc.nickname, got, user.DisplayName())
+		}
 	}
 }

@@ -3,10 +3,10 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api, type MemberPushStatus } from '../../services/api';
 import MemberPushPanel from './MemberPushPanel';
-import type { User } from '../../types';
+import type { AdminMember } from '../../types';
 
 vi.mock('../../services/api', () => ({ api: { getMemberPushStatus: vi.fn() } }));
-const member = { id: 'member-1', name: 'Alex Test', nickname: 'Alex', membership_status: 'approved' } as User;
+const member = { id: 'member-1', name: 'Alex Test', nickname: 'Alex', membership_status: 'approved' } as AdminMember;
 const now = '2026-10-07T01:00:00Z';
 const saved: MemberPushStatus = {
   preferences: { id: 'p1', user_id: member.id, created_at: now, updated_at: now,

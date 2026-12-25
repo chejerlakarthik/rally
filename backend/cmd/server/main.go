@@ -125,16 +125,7 @@ func run() (runErr error) {
 	}
 
 	// Setup router
-	r := gin.New()
-	r.Use(obs.Middleware())
-	// Do not dump request headers or bodies into panic logs.
-	r.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered interface{}) {
-		log.Printf("HTTP handler panic\n%s", debug.Stack())
-		c.AbortWithStatus(http.StatusInternalServerError)
-	}))
-
-	// CORS middleware
-	r.Use(middleware.CORS(cfg.FrontendURL))
+	r := newEngine(obs.Middleware(), cfg.FrontendURL)
 
 	// Health check
 	r.GET("/health", func(c *gin.Context) {
@@ -278,4 +269,22 @@ func run() (runErr error) {
 	}
 	log.Println("Server stopped")
 	return nil
+}
+
+// newEngine builds the router with the middleware every request passes through.
+// Route registration stays in run; the order here is covered by main_test.go.
+func newEngine(telemetryMiddleware gin.HandlerFunc, frontendURL string) *gin.Engine {
+	r := gin.New()
+	// First, so that every response carries it, including aborts and panics.
+	r.Use(middleware.NoStore())
+	r.Use(telemetryMiddleware)
+	// Do not dump request headers or bodies into panic logs.
+	r.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered interface{}) {
+		log.Printf("HTTP handler panic\n%s", debug.Stack())
+		c.AbortWithStatus(http.StatusInternalServerError)
+	}))
+
+	// CORS middleware
+	r.Use(middleware.CORS(frontendURL))
+	return r
 }

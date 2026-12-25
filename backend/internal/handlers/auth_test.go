@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 )
 
@@ -17,8 +18,8 @@ func TestCallback_SyncsAReturningUserWithoutTouchingAuth0(t *testing.T) {
 	player := makePlayer(t)
 
 	var body struct {
-		User  models.User `json:"user"`
-		IsNew bool        `json:"is_new"`
+		User  models.MemberDetail `json:"user"`
+		IsNew bool                `json:"is_new"`
 	}
 	h.as(player).post("/api/auth/callback", map[string]string{
 		"name":            "Updated Name",
@@ -43,7 +44,7 @@ func TestCallback_TakesIdentityFromTheTokenNotTheBody(t *testing.T) {
 	// A caller who puts someone else's identity in the body must not be able to
 	// change their own email, subject, role or membership through it.
 	var body struct {
-		User models.User `json:"user"`
+		User models.MemberDetail `json:"user"`
 	}
 	h.as(player).post("/api/auth/callback", map[string]any{
 		"name":              "Impostor",
@@ -56,11 +57,48 @@ func TestCallback_TakesIdentityFromTheTokenNotTheBody(t *testing.T) {
 	if body.User.Email != player.Email {
 		t.Fatalf("expected the email to be untouched, got %q", body.User.Email)
 	}
-	if body.User.Auth0ID != player.Auth0ID {
-		t.Fatalf("expected the subject to be untouched, got %q", body.User.Auth0ID)
+	// The subject is not in the response at all, so read it from the row.
+	var stored models.User
+	if err := database.DB.First(&stored, "id = ?", player.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Auth0ID != player.Auth0ID {
+		t.Fatalf("expected the subject to be untouched, got %q", stored.Auth0ID)
 	}
 	if body.User.Role != models.RolePlayer {
 		t.Fatalf("expected the role to be untouched, got %q", body.User.Role)
+	}
+}
+
+// Providers send the email address as the name when they have no other. A name
+// is shown to every member, so the address must not be stored as one.
+func TestCallback_DoesNotStoreAnEmailAddressAsTheName(t *testing.T) {
+	h := newHarness(t)
+	player := makePlayer(t)
+
+	var body struct {
+		User models.MemberDetail `json:"user"`
+	}
+	h.as(player).post("/api/auth/callback", map[string]string{"name": "someone.private@example.com"}).
+		expect(http.StatusOK).decode(&body)
+	if body.User.Name != "someone.private" {
+		t.Fatalf("expected the address to be cut to its local part, got %q", body.User.Name)
+	}
+}
+
+// A provider name with nothing before the "@" cuts to nothing. Sync must then
+// keep the name the member already has, not blank it.
+func TestCallback_KeepsTheStoredNameWhenTheProviderNameCutsToNothing(t *testing.T) {
+	h := newHarness(t)
+	player := makePlayer(t)
+
+	var body struct {
+		User models.MemberDetail `json:"user"`
+	}
+	h.as(player).post("/api/auth/callback", map[string]string{"name": "@handle"}).
+		expect(http.StatusOK).decode(&body)
+	if body.User.Name != player.Name {
+		t.Fatalf("expected the stored name %q to be kept, got %q", player.Name, body.User.Name)
 	}
 }
 

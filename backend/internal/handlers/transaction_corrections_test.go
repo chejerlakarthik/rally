@@ -25,7 +25,7 @@ func settleForAmend(t *testing.T, h *harness, admin *models.User, players ...*mo
 	var created struct {
 		Settlement models.Settlement `json:"settlement"`
 	}
-	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), map[string]any{
+	settleReviewed(t, h, admin, session.ID, map[string]any{
 		"lines": lines, "actual_shuttles": 3, "base_hours": 2, "base_rate_cents": 2500,
 		"extra_hours": 1, "extra_rate_cents": 3000, "shuttles_per_hour": 1.5,
 	}).expect(http.StatusCreated).decode(&created)

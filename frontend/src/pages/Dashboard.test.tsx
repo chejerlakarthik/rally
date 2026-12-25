@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from './Dashboard';
 import { useAuth } from '../context/useAuth';
@@ -101,13 +101,28 @@ describe('Dashboard page', () => {
     expect(screen.getByText('No next session is scheduled.')).toBeInTheDocument();
   });
 
-  it('stops loading when the requests fail', async () => {
-    vi.mocked(api.listSessions).mockRejectedValue(new Error('offline'));
+  it('shows a failure with Retry, not an empty schedule, when sessions cannot load', async () => {
+    vi.mocked(api.listSessions).mockRejectedValueOnce({ isAxiosError: true, response: { status: 500 } });
+    vi.mocked(api.listSessions).mockResolvedValue([makeSession({ title: 'Session One' })]);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     renderPage();
 
-    await waitFor(() => expect(screen.getByText(/Welcome back/)).toBeInTheDocument());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load upcoming games.');
+    expect(screen.getByText(/Welcome back/)).toBeInTheDocument();
+    expect(screen.queryByText('No upcoming games')).not.toBeInTheDocument();
+    expect(api.listSessions).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Session One')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty schedule only for a successful empty reply', async () => {
+    renderPage();
+    expect(await screen.findByText('No upcoming games')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 
