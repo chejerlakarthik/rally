@@ -16,7 +16,7 @@ func TestPastSessionsRetainStoredCancellationState(t *testing.T) {
 		t.Fatal(err)
 	}
 	played := historicalSchedule(t, admin.ID, "2024-11-12", "20:00")
-	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(50, 0)
+	history, total, err := NewSettlementService(NewLedgerService()).ListPastSessions(50, 0, PlayDateRange{})
 	if err != nil || total != 2 || len(history) != 2 {
 		t.Fatalf("history=%+v total=%d error=%v", history, total, err)
 	}

@@ -2358,10 +2358,24 @@ paths:
       description: >
         Newest first. A finished session nobody has costed still appears, marked
         unsettled — it is exactly what the admin needs reminding about.
+        Rows are ordered by end time, then by session id, so the order is total
+        and consecutive pages neither repeat nor skip a session.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - name: from
+          in: query
+          description: >
+            First play date to include, as a Sydney calendar day. Inclusive.
+            Omit or leave empty for no lower limit.
+          schema: { type: string, format: date, example: "2026-07-01" }
+        - name: to
+          in: query
+          description: >
+            Last play date to include, as a Sydney calendar day. Inclusive.
+            Omit or leave empty for no upper limit. Must not be before `from`.
+          schema: { type: string, format: date, example: "2026-09-30" }
       responses:
         "200":
           description: Past sessions
@@ -2376,6 +2390,12 @@ paths:
                       $ref: "#/components/schemas/PastSession"
                   total:
                     type: integer
+                    description: Sessions that match the filters, across all pages.
+        "400":
+          description: A date is not YYYY-MM-DD, or `from` is after `to`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerError" }
         "401":
           $ref: "#/components/responses/Unauthorized"
 
