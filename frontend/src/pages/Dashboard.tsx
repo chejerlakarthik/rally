@@ -4,8 +4,10 @@ import { ArrowRight, CalendarDays, Loader2, AlertTriangle } from 'lucide-react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
-import type { Club, Session, PastSession } from '../types';
+import { useLoad } from '../hooks/useLoad';
+import type { PastSession } from '../types';
 import SessionCard from '../components/sessions/SessionCard';
+import LoadError from '../components/ui/LoadError';
 import { nextScheduledSession } from '../utils/session-display';
 import { displayName } from '../utils/members';
 
@@ -31,31 +33,17 @@ export default function Dashboard() {
     window.addEventListener('focus', refresh);
     return () => { active = false; window.removeEventListener('focus', refresh); };
   }, []);
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [cancelledSessions, setCancelledSessions] = useState<Session[]>([]);
-  const [club, setClub] = useState<Club | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
-    try {
-      const [sessionsData, cancelledData, clubData] = await Promise.all([
-        api.listSessions(),
-        api.listCancelledSessions(),
-        api.getClub(),
-      ]);
-      setSessions(sessionsData);
-      setCancelledSessions(cancelledData);
-      setClub(clubData);
-    } catch (error) {
-      console.error('Failed to load data:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const schedule = useLoad(async () => {
+    const [sessions, cancelledSessions, club] = await Promise.all([
+      api.listSessions(),
+      api.listCancelledSessions(),
+      api.getClub(),
+    ]);
+    return { sessions, cancelledSessions, club };
+  });
+  const sessions = schedule.data?.sessions ?? [];
+  const cancelledSessions = schedule.data?.cancelledSessions ?? [];
+  const club = schedule.data?.club;
 
   // Compare resolved instants, independent of the browser's timezone.
   const availableSessions = sessions.filter(session => session.status !== 'cancelled'
@@ -88,10 +76,15 @@ export default function Dashboard() {
 
       {!activeSession && expenseSection}
 
-      {isLoading ? (
-        <div className="card flex min-h-48 items-center justify-center" aria-label="Loading upcoming sessions">
-          <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
-        </div>
+      {!schedule.data ? (
+        schedule.isLoading ? (
+          <div className="card flex min-h-48 items-center justify-center" aria-label="Loading upcoming sessions">
+            <Loader2 className="h-8 w-8 animate-spin text-primary-700" />
+          </div>
+        ) : (
+          // Only a successful empty reply may say that no games are scheduled.
+          <LoadError message="Could not load upcoming games." onRetry={schedule.reload} />
+        )
       ) : !nextSession ? (
         <div className="card px-5 py-10 text-center">
           <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100">

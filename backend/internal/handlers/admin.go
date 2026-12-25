@@ -31,7 +31,9 @@ func NewAdminHandler(userService *services.UserService, sessionService *services
 	}
 }
 
-// ListJoinRequests returns all pending join requests
+// ListJoinRequests returns all pending join requests. Admin member management
+// is the one place another member's contact data is returned, so these
+// handlers answer with Detail() rather than the public models.User encoding.
 func (h *AdminHandler) ListJoinRequests(c *gin.Context) {
 	users, err := h.userService.ListPendingJoinRequests()
 	if err != nil {
@@ -39,7 +41,7 @@ func (h *AdminHandler) ListJoinRequests(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, users)
+	c.JSON(http.StatusOK, models.AdminDetails(users))
 }
 
 // ApproveJoinRequest approves a membership request
@@ -57,7 +59,7 @@ func (h *AdminHandler) ApproveJoinRequest(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 // RejectJoinRequest rejects a membership request
@@ -75,7 +77,7 @@ func (h *AdminHandler) RejectJoinRequest(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 type UpdateRoleRequest struct {
@@ -103,7 +105,7 @@ func (h *AdminHandler) UpdateUserRole(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 // --- member management ----------------------------------------------------
@@ -149,7 +151,7 @@ func (h *AdminHandler) InviteMember(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, user)
+	c.JSON(http.StatusCreated, user.AdminDetail())
 }
 
 // UpdateMemberRequest uses pointers so an omitted field is left alone rather
@@ -194,7 +196,7 @@ func (h *AdminHandler) UpdateMember(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 // RemoveMember revokes a member's access to the club. It is not a delete: the
@@ -217,7 +219,7 @@ func (h *AdminHandler) RemoveMember(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 // ReinstateMember returns a removed member to the club.
@@ -233,7 +235,7 @@ func (h *AdminHandler) ReinstateMember(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	c.JSON(http.StatusOK, user.AdminDetail())
 }
 
 // parseUserIDParam reads :id, answering the request itself when it is not a

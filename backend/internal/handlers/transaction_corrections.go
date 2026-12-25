@@ -1,9 +1,7 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -36,12 +34,14 @@ func respondCorrectionError(c *gin.Context, err error) {
 	c.JSON(http.StatusInternalServerError, gin.H{"code": "internal", "message": "Could not change the transaction. Try again."})
 }
 
-// decodeAmendRequest reads a bounded body. Unknown fields are ignored, so a form
-// can send its usual request shape (for example expected_preview) unchanged.
-func decodeAmendRequest(c *gin.Context, target any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAmendBody)
-	if err := json.NewDecoder(c.Request.Body).Decode(target); err != nil && !errors.Is(err, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Check the amendment fields and try again."})
+// decodeAmendRequest reads one bounded JSON value. Unknown fields are ignored,
+// so a form can send its usual request shape (for example expected_preview)
+// unchanged. Only a preview may arrive with no body: a write must say what it
+// changes.
+func decodeAmendRequest(c *gin.Context, target any, allowEmpty bool) bool {
+	rule := jsonBodyRule{limit: maxAmendBody, allowEmpty: allowEmpty, allowUnknownFields: true}
+	if err := decodeJSONBody(c, target, rule); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "bad_request", "message": "Check the request fields and try again."})
 		return false
 	}
 	return true
@@ -74,7 +74,7 @@ func (h *LedgerHandler) PreviewAmend(c *gin.Context) {
 		return
 	}
 	var req services.AmendRequest
-	if !decodeAmendRequest(c, &req) {
+	if !decodeAmendRequest(c, &req, true) {
 		return
 	}
 	preview, err := h.corrector.Preview(id, req, actor)
@@ -97,7 +97,7 @@ func (h *LedgerHandler) AmendTransaction(c *gin.Context) {
 		return
 	}
 	var req services.AmendRequest
-	if !decodeAmendRequest(c, &req) {
+	if !decodeAmendRequest(c, &req, false) {
 		return
 	}
 	result, err := h.corrector.Amend(id, req, actor)
@@ -128,7 +128,7 @@ func (h *LedgerHandler) ReverseTransaction(c *gin.Context) {
 		return
 	}
 	var req reverseTransactionRequest
-	if !decodeAmendRequest(c, &req) {
+	if !decodeAmendRequest(c, &req, false) {
 		return
 	}
 	reversal, err := h.corrector.Reverse(id, req.Reason, req.RequestID, actor, req.ExpectedFingerprint)

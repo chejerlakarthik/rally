@@ -166,7 +166,7 @@ func importParticipants(tx *gorm.DB, source *splitwise.Export, mapping splitwise
 				if m.Email == mapping.AdminEmail {
 					role = models.RoleAdmin
 				}
-				user = models.User{Name: m.Name, Email: m.Email, Auth0ID: models.NewInvitePlaceholder(), MembershipStatus: models.MembershipApproved, Role: role, IsPlayer: true}
+				user = models.User{Name: models.WithoutAddress(m.Name), Email: m.Email, Auth0ID: models.NewInvitePlaceholder(), MembershipStatus: models.MembershipApproved, Role: role, IsPlayer: true}
 				if err := tx.Create(&user).Error; err != nil {
 					return nil, actor, created, err
 				}

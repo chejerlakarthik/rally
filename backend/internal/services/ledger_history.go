@@ -38,10 +38,10 @@ type LedgerEntryView struct {
 // limit. The patterns hold no question mark, which the query builder would read
 // as a bind placeholder.
 // Ambiguous titles remain "other" instead of guessing from a positive amount.
-const ledgerHistorySQL = `WITH history AS (
+var ledgerHistorySQL = `WITH history AS (
 	SELECT e.id, e.account_id, e.transaction_id, e.created_at, t.occurred_at, t.kind, t.description, COALESCE(original.kind, t.kind) AS original_kind,
 	       a.user_id,
-	       COALESCE(NULLIF(u.nickname, ''), split_part(u.name, ' ', 1),
+	       COALESCE(` + displayNameSQL("u") + `,
 	                regexp_replace(a.name, ' \((removed|inactive)\)$', '')) AS member_name,
 	       (u.id IS NULL OR u.membership_status = 'removed') AS inactive,
 	       CASE WHEN t.kind = 'splitwise_import' THEN 'splitwise' ELSE '' END AS source,
