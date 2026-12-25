@@ -24,6 +24,7 @@ import PendingApproval from './pages/PendingApproval';
 import Loading from './components/ui/Loading';
 import NotificationHistory from './components/notifications/NotificationHistory';
 import NotificationDetail from './components/notifications/NotificationDetail';
+import SignInExpiredNotice from './components/auth/SignInExpiredNotice';
 import { safeAuthReturn } from './context/auth-redirect';
 
 function ProtectedRoute({ children, requireApproved = true, requireAdmin = false }: {
@@ -148,6 +149,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
+        <SignInExpiredNotice />
         <AppRoutes />
       </AuthProvider>
     </BrowserRouter>

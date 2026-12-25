@@ -47,11 +47,25 @@ import type {
   CorrectionRequest,
 } from '../types';
 
+import { currentAccessToken, hasTokenProvider, renewAccessToken } from './auth-session';
+
 const API_URL = import.meta.env.VITE_API_URL || '/api';
+
+// Per-request auth options. `quietAuth` keeps a background request from opening
+// the app-wide sign-in message. `authRetried` marks the single retry.
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    quietAuth?: boolean;
+    authRetried?: boolean;
+  }
+}
+
+function bearerToken(header: unknown): string | null {
+  return typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : null;
+}
 
 class ApiService {
   private client: AxiosInstance;
-  private accessToken: string | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -61,21 +75,48 @@ class ApiService {
       },
     });
 
-    this.client.interceptors.request.use((config) => {
-      if (this.accessToken) {
-        config.headers.Authorization = `Bearer ${this.accessToken}`;
-      }
+    // Ask for a current token before every request. A null token means signed
+    // out: there is no provider, and the request goes out with no header
+    // (public routes). While signed in, a provider that fails or resolves
+    // without a token rejects the request here (SignInRequiredError), so a
+    // protected request is never sent without a token.
+    this.client.interceptors.request.use(async (config) => {
+      const token = await currentAccessToken({ quiet: config.quietAuth });
+      if (token) config.headers.Authorization = `Bearer ${token}`;
       return config;
+    });
+
+    // Retry rule (KAR-16). Read this before changing it.
+    //
+    // 1. Only an actual 401 response starts a renewal and a retry. The server
+    //    produces a 401 before a handler writes anything: the auth middleware
+    //    runs first, and the handler-level 401s are identity guards that also
+    //    run before any write. So a retry after a 401 is safe for every
+    //    method, including money writes.
+    // 2. A request retries at most once (`authRetried`). A second 401 goes to
+    //    the caller. There is no loop.
+    // 3. A request with an UNCERTAIN outcome (network error, timeout, aborted,
+    //    no response) is never replayed here, keyed or not. The server may
+    //    have done the write. The forms keep their `request_id` so that a
+    //    manual retry by the member is safe (hooks/useSubmissionId.ts).
+    //    Do not add automatic replay to this interceptor.
+    // 4. Parallel 401s share one forced renewal (services/auth-session.ts).
+    this.client.interceptors.response.use(undefined, async (error) => {
+      const config = error?.config;
+      const rejectedToken = bearerToken(config?.headers?.Authorization);
+      if (error?.response?.status !== 401 || !config || config.authRetried || !rejectedToken || !hasTokenProvider()) {
+        throw error;
+      }
+      // A renewal failure rejects the request: sign-in required, or offline.
+      await renewAccessToken(rejectedToken, { quiet: config.quietAuth });
+      // The request interceptor attaches the renewed token to the retry.
+      return this.client.request({ ...config, authRetried: true });
     });
   }
 
-  setAccessToken(token: string | null) {
-    this.accessToken = token;
-  }
-
   async reportBrowserLogs(events: Array<{ source: string; error_type: string }>): Promise<void> {
-    if (!this.accessToken || events.length === 0) return;
-    await this.client.post('/telemetry/browser-logs', events);
+    if (!hasTokenProvider() || events.length === 0) return;
+    await this.client.post('/telemetry/browser-logs', events, { quietAuth: true });
   }
 
   // Auth
