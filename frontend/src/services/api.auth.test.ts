@@ -5,7 +5,7 @@ import axios, { AxiosError, type InternalAxiosRequestConfig, type AxiosResponse 
 // ones. The instance copies axios.defaults at creation, so the adapter has to
 // be in place before api.ts is imported.
 type Reply = { status: number; data?: unknown } | { fail: 'network' | 'timeout' };
-type Sent = { method: string; url: string; authorization: string | undefined; data: unknown };
+type Sent = { method: string; url: string; params: unknown; authorization: string | undefined; data: unknown };
 
 const sent: Sent[] = [];
 let respond: (request: Sent, attempt: number) => Reply | Promise<Reply>;
@@ -14,10 +14,13 @@ axios.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<Axi
   const request: Sent = {
     method: (config.method || 'get').toUpperCase(),
     url: config.url || '',
+    params: config.params,
     authorization: config.headers.get('Authorization') as string | undefined ?? undefined,
     data: config.data,
   };
   sent.push(request);
+  // A retry that never stops must fail the test, not hang it.
+  if (sent.length > 50) throw new Error('more than 50 requests in one test');
   const reply = await respond(request, sent.filter((item) => item.url === request.url).length);
   if ('fail' in reply) {
     throw reply.fail === 'timeout'
@@ -118,6 +121,18 @@ describe('renewal after a 401 response', () => {
     expect(sent.map((request) => [request.method, request.authorization])).toEqual([['POST', 'Bearer old'], ['POST', 'Bearer new']]);
     expect(JSON.parse(sent[1].data as string)).toEqual({ status: 'in' });
     expect(forced()).toBe(1);
+  });
+
+  it('sends the same query string and the same request_id when it retries', async () => {
+    renewingProvider();
+    respond = (_request, attempt) => attempt === 1 ? { status: 401 } : { status: 200, data: {} };
+    await api.sendAnnouncement('Title', 'Body', 'request-1');
+    await api.getSessionSettlement('s1', 'settlement-1');
+    const [firstWrite, secondWrite, firstRead, secondRead] = sent;
+    expect(JSON.parse(secondWrite.data as string)).toEqual({ title: 'Title', body: 'Body', request_id: 'request-1' });
+    expect(secondWrite.data).toEqual(firstWrite.data);
+    expect(secondRead.url).toBe(firstRead.url);
+    expect(secondRead.params).toEqual({ settlement_id: 'settlement-1' });
   });
 
   it.each(['network', 'timeout'] as const)('does not retry a POST that fails with a %s error, and does not force a renewal', async (fail) => {
