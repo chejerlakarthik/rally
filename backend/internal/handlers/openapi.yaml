@@ -1020,6 +1020,11 @@ paths:
       tags: ["Admin: Members"]
       summary: Update a user's role
       operationId: updateUserRole
+      description: >-
+        Refused with 400 when the change would leave the club with no approved
+        admin, or when it would give the admin role to a member whose membership
+        is not approved. The member-edit route applies the same rules to its
+        role field.
       parameters:
         - $ref: "#/components/parameters/UserId"
       requestBody:
