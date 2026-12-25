@@ -4,14 +4,24 @@ import { Users, Calendar, Trophy } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
 import type { Club } from '../types';
+import { takeAccountSwitchRequest } from '../utils/accountSwitch';
 
 export default function Home() {
-  const { login, authError, retryAuth } = useAuth();
+  const { login, loginWithAccountChoice, authError, retryAuth } = useAuth();
   const [club, setClub] = useState<Club | null>(null);
 
   useEffect(() => {
     api.getClub().then(setClub).catch(console.error);
   }, []);
+
+  // A member who chose "Sign in with a different account" arrives here signed
+  // out. Their next press opens Google's account chooser. Nothing is read or
+  // started when this page mounts: the route guard shows it in the old document
+  // while the Auth0 logout is still leaving, and a redirect then would race it.
+  const signIn = () => {
+    if (takeAccountSwitchRequest() && loginWithAccountChoice) loginWithAccountChoice();
+    else login();
+  };
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -35,7 +45,7 @@ export default function Home() {
             Everything your badminton club needs to organise games, track RSVPs, and stay connected.
           </p>
           <button
-            onClick={login}
+            onClick={signIn}
             className="btn-primary mt-8 px-7"
           >
             Sign in with Google

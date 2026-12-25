@@ -20,9 +20,11 @@ const getAccessTokenSilently = async (options?: { cacheMode?: string }) => {
 const loginWithRedirect = async (options: unknown) => {
   sessionStorage.setItem('e2e:login', JSON.stringify(options));
 };
+// Like the real SDK: the signed-in state goes first and the browser leaves a
+// moment later, so the app renders signed out in the old document in between.
 const logout = () => {
   sessionStorage.removeItem('e2e:authenticated');
-  window.location.assign('/');
+  setTimeout(() => window.location.assign('/'), 100);
 };
 
 export function Auth0Provider({ children }: { children: ReactNode }) {

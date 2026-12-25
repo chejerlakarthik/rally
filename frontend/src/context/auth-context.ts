@@ -13,6 +13,8 @@ export interface AuthContextType {
   stopMemberPreview: () => void;
   login: () => void;
   loginForInvitation?: () => void;
+  /** Starts Google sign-in with the account chooser, returning to the app root. */
+  loginWithAccountChoice?: () => void;
   authError?: string | null;
   retryAuth?: () => Promise<void>;
   logout: () => void;
