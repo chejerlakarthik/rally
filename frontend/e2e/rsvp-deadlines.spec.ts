@@ -109,3 +109,25 @@ test('deadline edits reject the Sydney daylight saving gap', async ({ page }) =>
     await page.screenshot({ path: `${process.env.RSVP_SCREENSHOTS_DIR}/sydney-gap-${test.info().project.name}.png`, fullPage: true });
   }
 });
+
+test.describe('recurrence in a western timezone', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' });
+
+  test('the admin submits the weekday and title of the Sydney calendar date', async ({ page }) => {
+    let created: { title: string; recurring_day_of_week: number } | undefined;
+    await page.route('**/api/admin/sessions', async route => {
+      if (route.request().method() === 'POST') {
+        created = route.request().postDataJSON();
+        await json(route, session, 201);
+      } else {
+        await json(route, [session]);
+      }
+    });
+    await page.goto('/admin/sessions');
+    await page.getByRole('button', { name: 'New Session', exact: true }).click();
+    await page.getByRole('radio', { name: 'Recurring Weekly' }).check();
+    await page.locator('input[type="date"]').fill('2026-10-18');
+    await page.getByRole('button', { name: 'Create Session', exact: true }).click();
+    await expect.poll(() => created).toMatchObject({ title: 'Sunday - 18 Oct 2026', recurring_day_of_week: 0 });
+  });
+});

@@ -1,6 +1,5 @@
 import { Link } from 'react-router-dom';
 import { Clock, MapPin, Timer } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import type { Session, TimeFormat, RSVPStatus } from '../../types';
 import { sessionResponses } from '../../utils/player-responses';
@@ -8,7 +7,7 @@ import { useSessionRSVPTiming } from '../../hooks/useSessionRSVPTiming';
 import Badge from '../ui/Badge';
 import SessionRSVPReminder from './SessionRSVPReminder';
 import PlayerRSVPChips from './PlayerRSVPChips';
-import { formatSessionTimeRange } from '../../utils/session-display';
+import { formatSessionDate, formatSessionTimeRange } from '../../utils/session-display';
 
 interface SessionCardProps {
   session: Session;
@@ -26,10 +25,9 @@ const responseLabels: Record<RSVPStatus, string> = {
 };
 
 export default function SessionCard({ session, venueName, courtNumber, timeFormat, featured = false, recordScore = false, currentUserId, isAdmin = false }: SessionCardProps) {
-  const sessionDate = parseISO(session.session_date);
-  const dateLabel = format(sessionDate, 'EEEE, d MMMM yyyy');
+  const dateLabel = formatSessionDate(session.session_date, 'EEEE, d MMMM yyyy');
   // Recurring sessions use this date-only title. Preserve every custom title.
-  const hasCustomTitle = session.title !== format(sessionDate, 'EEEE - dd MMM yyyy');
+  const hasCustomTitle = session.title !== formatSessionDate(session.session_date, 'EEEE - dd MMM yyyy');
   const { isDeadlinePassed, canJoin, isStartUnavailable } = useSessionRSVPTiming(session);
   const isCancelled = session.status === 'cancelled';
   const isCurrentSession = recordScore && !isCancelled;
@@ -47,9 +45,9 @@ export default function SessionCard({ session, venueName, courtNumber, timeForma
         className="block p-4 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-700 sm:p-5"
       >
         <h3 className="break-words font-semibold text-slate-950">
-          {hasCustomTitle ? session.title : <time dateTime={format(sessionDate, 'yyyy-MM-dd')}>{dateLabel}</time>}
+          {hasCustomTitle ? session.title : <time dateTime={formatSessionDate(session.session_date, 'yyyy-MM-dd')}>{dateLabel}</time>}
         </h3>
-        {hasCustomTitle && <time dateTime={format(sessionDate, 'yyyy-MM-dd')} className="mt-1 block text-sm font-medium text-slate-700">{dateLabel}</time>}
+        {hasCustomTitle && <time dateTime={formatSessionDate(session.session_date, 'yyyy-MM-dd')} className="mt-1 block text-sm font-medium text-slate-700">{dateLabel}</time>}
 
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
           <span className="inline-flex items-center gap-1.5 tabular-nums">

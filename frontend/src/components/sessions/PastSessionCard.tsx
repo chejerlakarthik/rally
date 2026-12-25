@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { format, parseISO } from 'date-fns';
+import { formatInTimeZone } from 'date-fns-tz';
+import { formatSessionDate } from '../../utils/session-display';
 import { formatCents } from '../money/format';
 import type { PastSession } from '../../types';
 
@@ -16,7 +17,10 @@ interface PastSessionCardProps {
  * the thing the admin needs reminding about.
  */
 export default function PastSessionCard({ session, isAdmin }: PastSessionCardProps) {
-  const played = session.imported_date ? parseISO(session.imported_date) : session.ends_at ? parseISO(session.ends_at) : null;
+  const playedAt = session.starts_at ?? session.ends_at;
+  const playedDate = session.imported_date
+    ? formatSessionDate(session.imported_date, 'EEE d MMM yyyy')
+    : playedAt && formatInTimeZone(playedAt, 'Australia/Sydney', 'EEE d MMM yyyy');
 
   const cancelled = session.status === 'cancelled';
 
@@ -25,9 +29,9 @@ export default function PastSessionCard({ session, isAdmin }: PastSessionCardPro
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-semibold text-slate-900 truncate">{session.title}</h3>
-          {played && (
+          {playedDate && (
             <p className="text-sm text-slate-500 mt-0.5">
-              {session.date_basis === 'recorded' && 'Recorded '}{format(played, 'EEE d MMM yyyy')}
+              {session.date_basis === 'recorded' && 'Recorded '}{playedDate}
             </p>
           )}
         </div>

@@ -1,14 +1,10 @@
 # Test the complete notification stack
 
-14 November 2026. GitHub stack **#113**, created with `gh stack link`:
-
-`main → #88 → #89 → #90 → #92 → #93`
-
-PR #88 is the unmerged device-setup dependency. The requested four releases are
-#89, #90, #92 and #93. The **PR #93 preview** contains all five changes together.
-Use the preview link posted by the latest successful Preview Deploy workflow on
-#93; older preview comments can have expired. `gh stack checkout 113` imports
-the actual GitHub stack into a separate clean clone for local testing.
+The notification stack shipped in PRs #88, #89, #90, #92 and #93. The original
+stack #113 and its PR previews are historical. For current testing, use a fresh
+preview from a current branch and confirm the deployment's notification stops
+before following the sequence below. Use the [deployment guide](../DEPLOY.md#private-notification-worker)
+for worker configuration and operational verification.
 
 ## What is implemented
 
@@ -55,7 +51,7 @@ time advancement, concurrency and provider failures are exercised by synthetic
 tests; real scheduled delivery and live device receipt require separate explicit
 operational activation. No production merge or activation was performed here.
 
-## Executed local validation
+## November 2026 release validation
 
 Each release used its own disposable PostgreSQL 16 database, with full
 `go test -race -coverprofile=coverage.out -covermode=atomic ./... -count=1`.
@@ -64,7 +60,7 @@ Database-backed tests executed, rather than being counted as skipped passes.
 - R3 (`eb985da`): backend coverage 71.9%; 469 frontend tests passed.
 - R4 (`059e3f9`): backend coverage 73.1%; 470 frontend tests passed.
 - R5 (`650230a`): backend coverage 73.3%; 479 frontend tests passed.
-- R6 (`65edc6c`, same application code as this documentation update): backend
+- R6 (`65edc6c`): backend
   coverage 73.3%; 485 frontend tests and all 154 desktop/mobile browser tests passed.
 - Frontend build, coverage floors, lint and E2E typecheck passed at each release.
   Lint retains the existing SessionDetail effect-dependency warning; no new

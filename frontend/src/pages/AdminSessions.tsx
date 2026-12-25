@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Plus, Calendar, Trash2, Loader2, XCircle, X, Pencil } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
 import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import { api } from '../services/api';
 import type { Session, CreateSessionInput, TimeFormat } from '../types';
-import { formatSessionTimeRange } from '../utils/session-display';
+import { formatSessionDate, formatSessionTimeRange } from '../utils/session-display';
 import Badge from '../components/ui/Badge';
 import { parseSydneyDateTime } from '../utils/sydney-time';
 
@@ -66,8 +65,7 @@ export default function AdminSessions() {
   // Auto-generate title based on date
   const generateTitle = (dateStr: string) => {
     if (!dateStr) return '';
-    const date = new Date(dateStr);
-    return format(date, 'EEEE - dd MMM yyyy');
+    return formatSessionDate(dateStr, 'EEEE - dd MMM yyyy');
   };
 
   useEffect(() => {
@@ -133,7 +131,7 @@ export default function AdminSessions() {
         ...formData,
         title: generateTitle(formData.session_date),
         recurring_day_of_week: formData.is_recurring
-          ? new Date(formData.session_date).getDay()
+          ? Number(formatSessionDate(formData.session_date, 'i')) % 7
           : undefined,
         occurrences: formData.is_recurring ? formData.occurrences : undefined,
         rsvp_deadline: deadline
@@ -472,7 +470,7 @@ export default function AdminSessions() {
                   {session.is_recurring && <Badge variant="info">Recurring</Badge>}
                 </div>
                 <p className="text-sm text-slate-600">
-                  {format(parseISO(session.session_date), 'EEE, d MMM yyyy')} | {formatSessionTimeRange(session.start_time, session.end_time, timeFormat)}
+                  {formatSessionDate(session.session_date, 'EEE, d MMM yyyy')} | {formatSessionTimeRange(session.start_time, session.end_time, timeFormat)}
                 </p>
                 <p className="text-sm text-slate-500">
                   {getRsvpCount(session)} / {session.max_players} players | {session.courts} court{session.courts > 1 ? 's' : ''}
@@ -580,7 +578,7 @@ export default function AdminSessions() {
 
             <p className="text-slate-600 mb-4">
               Are you sure you want to cancel "{cancellingSession.title}" on{' '}
-              {format(parseISO(cancellingSession.session_date), 'EEE, d MMM yyyy')}?
+              {formatSessionDate(cancellingSession.session_date, 'EEE, d MMM yyyy')}?
             </p>
 
             <p className="text-sm text-slate-600 mb-4">

@@ -14,6 +14,8 @@ import (
 // RSVPService owns capacity and waitlist promotion without notification side effects.
 type RSVPService struct{}
 
+var errRSVPMemberNotApproved = errors.New("player must be an approved member")
+
 func NewRSVPService() *RSVPService {
 	return &RSVPService{}
 }
@@ -30,11 +32,14 @@ type RSVPInput struct {
 // "in" requests are accepted as "waitlisted" instead. Admins bypass the cap. Freeing a
 // confirmed spot promotes the longest-waiting player automatically.
 func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models.RSVP, error) {
+	if input.UserID == uuid.Nil {
+		return nil, errRSVPMemberNotApproved
+	}
 	var rsvp models.RSVP
 
-	err := s.withSessionLock(input.SessionID, func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error) {
+	err := s.withRSVPLocks(input.SessionID, input.UserID, func(tx *gorm.DB, session models.Session) error {
 		if session.Status != models.SessionStatusOpen {
-			return nil, errors.New("session is not open for RSVPs")
+			return errors.New("session is not open for RSVPs")
 		}
 
 		now := utils.NowInSydney()
@@ -42,21 +47,21 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 
 		if !byAdmin && input.Status == models.RSVPStatusIn &&
 			(session.StartsAt == nil || !now.Before(*session.StartsAt)) {
-			return nil, errors.New("cannot mark IN once the session has started")
+			return errors.New("cannot mark IN once the session has started")
 		}
 
 		existing := true
 		result := tx.Where("session_id = ? AND user_id = ?", input.SessionID, input.UserID).First(&rsvp)
 		if result.Error != nil {
 			if !errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				return nil, result.Error
+				return result.Error
 			}
 			existing = false
 		}
 
 		if existing && !byAdmin && isLate &&
 			rsvp.Status == models.RSVPStatusIn && input.Status != models.RSVPStatusIn {
-			return nil, errors.New("cannot change RSVP from IN after deadline")
+			return errors.New("cannot change RSVP from IN after deadline")
 		}
 
 		wasConfirmed := existing && rsvp.Status == models.RSVPStatusIn
@@ -67,7 +72,7 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 		if status == models.RSVPStatusIn && !byAdmin && !wasConfirmed {
 			confirmed, err := countConfirmed(tx, input.SessionID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if confirmed >= session.MaxPlayers {
 				status = models.RSVPStatusWaitlisted
@@ -91,7 +96,7 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 				rsvp.AddedByAdmin = true
 			}
 			if err := tx.Save(&rsvp).Error; err != nil {
-				return nil, err
+				return err
 			}
 		} else {
 			rsvp = models.RSVP{
@@ -103,7 +108,7 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 				AddedByAdmin:  byAdmin,
 			}
 			if err := tx.Create(&rsvp).Error; err != nil {
-				return nil, err
+				return err
 			}
 		}
 
@@ -112,7 +117,7 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 			return promoteWithinTx(tx, session)
 		}
 
-		return nil, nil
+		return nil
 	})
 
 	if err != nil {
@@ -129,32 +134,34 @@ func (s *RSVPService) CreateOrUpdateRSVP(input RSVPInput, byAdmin bool) (*models
 
 // DeleteRSVP removes an RSVP, promoting from the waitlist if a spot is freed.
 func (s *RSVPService) DeleteRSVP(sessionID, userID uuid.UUID, byAdmin bool) error {
-	return s.withSessionLock(sessionID, func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error) {
-		if session.Status == models.SessionStatusCancelled {
-			return nil, errors.New("cancelled session RSVPs must be retained")
+	return s.withSessionLock(sessionID, func(tx *gorm.DB, session models.Session) error {
+		err := deleteRSVPWithin(tx, session, userID, byAdmin)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("RSVP not found")
 		}
-		var rsvp models.RSVP
-		if err := tx.Where("session_id = ? AND user_id = ?", sessionID, userID).First(&rsvp).Error; err != nil {
-			return nil, errors.New("RSVP not found")
-		}
-
-		isLate := utils.NowInSydney().After(session.RSVPDeadline)
-		if !byAdmin && isLate && rsvp.Status == models.RSVPStatusIn {
-			return nil, errors.New("cannot remove IN RSVP after deadline")
-		}
-
-		wasConfirmed := rsvp.Status == models.RSVPStatusIn
-
-		if err := tx.Delete(&rsvp).Error; err != nil {
-			return nil, err
-		}
-
-		if wasConfirmed {
-			return promoteWithinTx(tx, session)
-		}
-
-		return nil, nil
+		return err
 	})
+}
+
+// deleteRSVPWithin releases a place under the caller's session lock.
+func deleteRSVPWithin(tx *gorm.DB, session models.Session, userID uuid.UUID, byAdmin bool) error {
+	if session.Status == models.SessionStatusCancelled {
+		return errors.New("cancelled session RSVPs must be retained")
+	}
+	var rsvp models.RSVP
+	if err := tx.Where("session_id = ? AND user_id = ?", session.ID, userID).First(&rsvp).Error; err != nil {
+		return err
+	}
+	if !byAdmin && utils.NowInSydney().After(session.RSVPDeadline) && rsvp.Status == models.RSVPStatusIn {
+		return errors.New("cannot remove IN RSVP after deadline")
+	}
+	if err := tx.Delete(&rsvp).Error; err != nil {
+		return err
+	}
+	if rsvp.Status == models.RSVPStatusIn {
+		return promoteWithinTx(tx, session)
+	}
+	return nil
 }
 
 // PromoteFromWaitlist fills any free spots from the waitlist. Call it after the
@@ -167,24 +174,29 @@ func (s *RSVPService) PromoteFromWaitlist(sessionID uuid.UUID) error {
 // RSVPs cannot both claim the last spot. Promotion stays inside the transaction.
 func (s *RSVPService) withSessionLock(
 	sessionID uuid.UUID,
-	fn func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error),
+	fn func(tx *gorm.DB, session models.Session) error,
 ) error {
 	return s.withRSVPLocks(sessionID, uuid.Nil, fn)
 }
 
-// Guest writes and member removal lock the payer before any session. This keeps
-// a concurrent booking from assigning a guest to a member being removed.
+// RSVP writes lock the member or guest payer before the session. Member removal
+// takes the same locks in the same order.
 func (s *RSVPService) withRSVPLocks(
-	sessionID, payerID uuid.UUID,
-	fn func(tx *gorm.DB, session models.Session) ([]uuid.UUID, error),
+	sessionID, memberID uuid.UUID,
+	fn func(tx *gorm.DB, session models.Session) error,
 ) error {
 	var session models.Session
 
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if payerID != uuid.Nil {
-			var payer models.User
-			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND membership_status = ?", payerID, models.MembershipApproved).First(&payer).Error; err != nil {
-				return errors.New("select an approved member to pay for the guest")
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		if memberID != uuid.Nil {
+			var member models.User
+			err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+				Where("id = ? AND membership_status = ?", memberID, models.MembershipApproved).First(&member).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errRSVPMemberNotApproved
+			}
+			if err != nil {
+				return err
 			}
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -192,16 +204,8 @@ func (s *RSVPService) withRSVPLocks(
 			return errors.New("session not found")
 		}
 
-		var err error
-		_, err = fn(tx, session)
-		return err
+		return fn(tx, session)
 	})
-
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
 // countConfirmed counts the players holding a confirmed spot in a session.
@@ -221,18 +225,18 @@ func countConfirmed(db *gorm.DB, sessionID uuid.UUID) (int, error) {
 
 // promoteWithinTx moves the longest-waiting players into any free spots. The caller
 // must already hold the session row lock.
-func promoteWithinTx(tx *gorm.DB, session models.Session) ([]uuid.UUID, error) {
+func promoteWithinTx(tx *gorm.DB, session models.Session) error {
 	if session.Status == models.SessionStatusCancelled {
-		return nil, nil
+		return nil
 	}
 	confirmed, err := countConfirmed(tx, session.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	spots := session.MaxPlayers - confirmed
 	if spots <= 0 {
-		return nil, nil
+		return nil
 	}
 
 	var waiting []models.RSVP
@@ -240,27 +244,21 @@ func promoteWithinTx(tx *gorm.DB, session models.Session) ([]uuid.UUID, error) {
 		Order(waitlistOrder).
 		Limit(spots).
 		Find(&waiting).Error; err != nil {
-		return nil, err
+		return err
 	}
 
 	if len(waiting) == 0 {
-		return nil, nil
+		return nil
 	}
 
-	ids := make([]uuid.UUID, 0, len(waiting))
 	rsvpIDs := make([]uuid.UUID, 0, len(waiting))
 	for _, r := range waiting {
-		ids = append(ids, r.UserID)
 		rsvpIDs = append(rsvpIDs, r.ID)
 	}
 
-	if err := tx.Model(&models.RSVP{}).
+	return tx.Model(&models.RSVP{}).
 		Where("id IN ?", rsvpIDs).
-		Update("status", models.RSVPStatusIn).Error; err != nil {
-		return nil, err
-	}
-
-	return ids, nil
+		Update("status", models.RSVPStatusIn).Error
 }
 
 // waitlistOrder is the single definition of queue order: earliest RSVP first, with

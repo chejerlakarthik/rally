@@ -54,15 +54,11 @@ func (s *ExpenseService) input(id uuid.UUID, in ExpenseInput, actor *models.User
 	if in.ShuttlesUsed == nil || *in.ShuttlesUsed < 0 || *in.ShuttlesUsed > 200 {
 		return SettleInput{}, ErrNotSettleable("Enter the actual shuttle count from 0 to 200.")
 	}
-	var guests int64
-	if err := database.DB.Model(&models.GuestRSVP{}).Where("session_id = ? AND status = ?", id, models.RSVPStatusIn).Count(&guests).Error; err != nil {
+	if err := rejectExpenseGuests(database.DB, id); err != nil {
 		return SettleInput{}, err
 	}
-	if guests > 0 {
-		return SettleInput{}, ErrNotSettleable("This session has guests. Use the advanced settlement form to include their charges.")
-	}
 	base, extra := 2.0, float64(in.TotalHours-2)
-	result := SettleInput{SessionID: id, SettledBy: actor.ID, BaseHours: &base, ExtraHours: &extra, ActualShuttles: in.ShuttlesUsed, ExpectedPreview: in.ExpectedPreview, expenseForm: true}
+	result := SettleInput{SessionID: id, SettledBy: actor.ID, BaseHours: &base, ExtraHours: &extra, ActualShuttles: in.ShuttlesUsed, ExpectedPreview: in.ExpectedPreview, expenseForm: true, defaultExpenseRoster: in.ParticipantIDs == nil}
 	ids := append([]uuid.UUID(nil), in.ParticipantIDs...)
 	if in.ParticipantIDs == nil {
 		var rsvps []models.RSVP
@@ -104,9 +100,20 @@ func (s *ExpenseService) input(id uuid.UUID, in ExpenseInput, actor *models.User
 		}
 		result.Lines = append(result.Lines, LineInput{UserID: userID, InBase: true, InExtra: extraPlayers[userID]})
 	}
-	return result, validateExpenseMembers(database.DB, result.Lines)
+	return result, validateSettlementMembers(database.DB, result.Lines)
 }
-func validateExpenseMembers(db *gorm.DB, lines []LineInput) error {
+func rejectExpenseGuests(db *gorm.DB, id uuid.UUID) error {
+	var guests int64
+	if err := db.Model(&models.GuestRSVP{}).Where("session_id = ? AND status = ?", id, models.RSVPStatusIn).Count(&guests).Error; err != nil {
+		return err
+	}
+	if guests > 0 {
+		return ErrNotSettleable("This session has guests. Use the advanced settlement form to include their charges.")
+	}
+	return nil
+}
+
+func validateSettlementMembers(db *gorm.DB, lines []LineInput) error {
 	unique := make(map[uuid.UUID]bool, len(lines))
 	ids := make([]uuid.UUID, 0, len(lines))
 	for _, line := range lines {

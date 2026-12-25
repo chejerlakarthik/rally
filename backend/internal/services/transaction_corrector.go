@@ -175,11 +175,6 @@ type SharedExpenseFields struct {
 	Participants []SharedExpenseParticipant `json:"participants"`
 }
 
-func (f SharedExpenseFields) input() SharedExpenseInput {
-	return SharedExpenseInput{Description: f.Description, OccurredOn: f.OccurredOn, TotalCents: f.TotalCents,
-		PayerUserID: f.PayerUserID, SplitMethod: f.SplitMethod, Participants: f.Participants}
-}
-
 func expenseFields(in SharedExpenseInput) SharedExpenseFields {
 	participants := in.Participants
 	if participants == nil {

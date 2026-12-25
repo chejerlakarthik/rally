@@ -396,13 +396,6 @@ func (h *LedgerHandler) RecordOpeningBalances(c *gin.Context) {
 	c.JSON(http.StatusCreated, txn)
 }
 
-// reverseRequest is the body of the settlement reversal route. Older clients
-// sent the reason as description; it is still accepted there.
-type reverseRequest struct {
-	Reason      string `json:"reason"`
-	Description string `json:"description"`
-}
-
 // --- helpers --------------------------------------------------------------
 
 // parseOccurredAt accepts an RFC3339 timestamp, defaulting to now in Sydney.

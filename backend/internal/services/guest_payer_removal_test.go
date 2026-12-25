@@ -15,7 +15,7 @@ func TestRemoveGuestPayerRequiresReplacement(t *testing.T) {
 	payer := f.member(t, "payer")
 	replacement := f.member(t, "replacement")
 	rs := NewRSVPService()
-	us := NewUserService("").WithRSVPs(rs)
+	us := NewUserService("")
 	session := newSession(t, f.sessions, f.admin.ID, 1)
 	rsvpIn(t, rs, session.ID, payer.ID)
 	guest := addGuest(t, rs, session.ID, payer.ID, "Alex")
@@ -114,7 +114,7 @@ func TestRemoveGuestPayerSessionStates(t *testing.T) {
 					}
 				}
 			}
-			_, err := NewUserService("").WithRSVPs(rs).RemoveMember(payer.ID, f.admin.ID)
+			_, err := NewUserService("").RemoveMember(payer.ID, f.admin.ID)
 			wantBlocked := state == "upcoming" || state == "past unsettled" || state == "reversed"
 			if wantBlocked && (err == nil || !strings.Contains(err.Error(), "replacement payer")) {
 				t.Fatalf("expected guest obligation to block removal, got %v", err)
@@ -129,7 +129,7 @@ func TestRemoveGuestPayerSessionStates(t *testing.T) {
 func TestConcurrentGuestSaveAndPayerRemoval(t *testing.T) {
 	rs, ss, _ := newTestServices(t)
 	admin := newUser(t, "admin")
-	us := NewUserService("").WithRSVPs(rs)
+	us := NewUserService("")
 	for i := 0; i < 12; i++ {
 		payer := newUser(t, "payer")
 		session := newSession(t, ss, admin.ID, 1)
@@ -170,5 +170,59 @@ func TestConcurrentGuestSaveAndPayerRemoval(t *testing.T) {
 		} else if !saved.IsApproved() || guests != 1 || guestErr != nil || !strings.Contains(removeErr.Error(), "replacement payer") {
 			t.Fatalf("unexpected concurrent result: member=%s guests=%d guestErr=%v removeErr=%v", saved.MembershipStatus, guests, guestErr, removeErr)
 		}
+	}
+}
+
+func TestReversedSettlementSurfacesGuestWithRemovedPayer(t *testing.T) {
+	f := newSettlementFixture(t, 24, 10000)
+	payer := f.member(t, "original payer")
+	player := f.member(t, "player")
+	rsvps := NewRSVPService()
+	session := newSession(t, f.sessions, f.admin.ID, 1)
+	addGuest(t, rsvps, session.ID, payer.ID, "Guest to reassign")
+	rsvpIn(t, rsvps, session.ID, player.ID)
+	in := SettleInput{SessionID: session.ID, SettledBy: f.admin.ID,
+		Lines: []LineInput{{UserID: player.ID, InBase: true},
+			{UserID: payer.ID, InBase: true, GuestName: "Guest to reassign", Comped: true}}}
+	original, _, err := f.settlement.Settle(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewUserService("").RemoveMember(payer.ID, f.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.settlement.ReverseSettlement(original.ID, "Reassign the guest", f.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	in.Lines = nil
+	seed, err := f.settlement.Preview(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seed.RosterNeedsReview || seed.Fingerprint != "" {
+		t.Fatalf("ineligible default roster offered for confirmation: %+v", seed)
+	}
+	var guestFound bool
+	for _, line := range seed.Lines {
+		if line.UserID == payer.ID && line.GuestName == "Guest to reassign" {
+			guestFound = true
+		}
+	}
+	if !guestFound {
+		t.Fatal("confirmed guest was missing from the editor seed")
+	}
+	_, _, err = f.settlement.Settle(in)
+	protocolErrorCode(t, err, string(CodeNotSettleable))
+
+	in.Lines = []LineInput{{UserID: player.ID, InBase: true},
+		{UserID: player.ID, InBase: true, GuestName: "Guest to reassign"}}
+	preview, err := f.settlement.Preview(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ExpectedPreview = preview.Fingerprint
+	if _, _, err := f.settlement.Settle(in); err != nil {
+		t.Fatalf("approved replacement payer could not settle: %v", err)
 	}
 }

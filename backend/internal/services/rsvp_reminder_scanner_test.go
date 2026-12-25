@@ -677,3 +677,23 @@ func TestRSVPCutoverClosedWindowCanReopenBeforeReminderIsDue(t *testing.T) {
 		t.Fatal("future reminders missing after admin reopened window")
 	}
 }
+
+func TestScheduledRunsReachDefaultSecondReminderWindow(t *testing.T) {
+	service, sessions, member := rsvpScannerFixture(t)
+	// The second reminder opens at 01:00 UTC and expires at 11:00 UTC.
+	// The previous 00:00/12:00 schedule had no run in this window.
+	starts := time.Date(2026, time.January, 5, 13, 0, 0, 0, time.UTC)
+	session := scannerSession(t, sessions, member, starts)
+	due, _ := RSVPReminderTimes(*session.StartsAt, session.RSVPDeadline, 2)
+	for now := due.UTC().Truncate(8 * time.Hour).Add(-48 * time.Hour); now.Before(starts); now = now.Add(8 * time.Hour) {
+		scanRSVP(t, service, now)
+	}
+	var count int64
+	if err := database.DB.Model(&models.NotificationOutbox{}).
+		Where("event_key = ?", RSVPReminderEventKey(session.ID, member.ID, 2)).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("second reminder queued %d times, want 1", count)
+	}
+}

@@ -684,3 +684,27 @@ func TestSeedAvoidsImportedPlayDatesAndRepairsPartialRun(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedKeepsAReversedFixtureAndRemovedMember(t *testing.T) {
+	requireDB(t)
+	run(t)
+	var original models.Settlement
+	if err := database.DB.First(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	admin := userByKey(t, "admin")
+	member := userByKey(t, "negative")
+	settlements := services.NewSettlementService(services.NewLedgerService())
+	if _, err := settlements.ReverseSettlement(original.ID, "Reviewed fixture correction", admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := services.NewUserService("").RemoveMember(member.ID, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report := run(t); report.SettlementMade || report.RSVPsMade != 0 {
+		t.Fatalf("seed overwrote reviewed fixture changes: %+v", report)
+	}
+	if current, err := settlements.LiveSettlementForSession(original.SessionID); current != nil || err != nil {
+		t.Fatalf("seed restored the reversed charge: %+v, err = %v", current, err)
+	}
+}

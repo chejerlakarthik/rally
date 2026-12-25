@@ -503,6 +503,41 @@ func TestHourlySettlementBindsReviewToSelectedHours(t *testing.T) {
 	h.as(admin).post(path+"/settle", body).expect(http.StatusCreated)
 }
 
+func TestSettlementIDReversalReplaysAcrossEntryPoints(t *testing.T) {
+	h := newHarness(t)
+	admin, player := makeAdmin(t), makePlayer(t)
+	session := pastSession(t, h, admin)
+	input := map[string]any{"lines": []map[string]any{{"user_id": player.ID, "in_base": true}}}
+	var preview services.SettlementPreview
+	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settlement/preview", session.ID), input).
+		expect(http.StatusOK).decode(&preview)
+	input["expected_preview"] = preview.Fingerprint
+	var created struct {
+		Settlement models.Settlement `json:"settlement"`
+	}
+	h.as(admin).post(fmt.Sprintf("/api/admin/sessions/%s/settle", session.ID), input).
+		expect(http.StatusCreated).decode(&created)
+
+	legacy := fmt.Sprintf("/api/admin/settlements/%s/reverse", created.Settlement.ID)
+	generic := fmt.Sprintf("/api/admin/transactions/%s/reverse", created.Settlement.TransactionID)
+	body := map[string]any{"reason": "Correct the roster", "request_id": uuid.New()}
+	var first models.Transaction
+	h.as(admin).post(legacy, body).expect(http.StatusCreated).decode(&first)
+	for _, path := range []string{legacy, generic} {
+		var replay models.Transaction
+		h.as(admin).post(path, body).expect(http.StatusCreated).decode(&replay)
+		if replay.ID != first.ID || replay.CorrectionReason != first.CorrectionReason {
+			t.Fatalf("replay at %s returned a different reversal", path)
+		}
+	}
+	body["reason"] = "Different reason"
+	h.as(admin).post(legacy, body).expect(http.StatusConflict)
+	var count int64
+	if err := database.DB.Model(&models.Transaction{}).Where("reverses_transaction_id = ?", created.Settlement.TransactionID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("reversal count = %d, err = %v", count, err)
+	}
+}
+
 func TestSessionHistoryFiltersByPlayDateAndRejectsBadDates(t *testing.T) {
 	h := newHarness(t)
 	admin := makeAdmin(t)

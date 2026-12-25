@@ -37,7 +37,7 @@ func TestDeleteGuestRSVPReleasesPlaceAndPayer(t *testing.T) {
 		t.Fatal("wrong waitlist promotion")
 	}
 	assertNoWaitlistNotifications(t)
-	lines, err := NewSettlementService(NewLedgerService()).defaultLines(session.ID, false)
+	lines, err := defaultSettlementLines(database.DB, session.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

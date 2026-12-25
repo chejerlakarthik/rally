@@ -3,6 +3,7 @@ package services
 import (
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"gorm.io/gorm"
@@ -33,6 +34,13 @@ func UpdateClubSettings(updates map[string]any) (*models.Club, error) {
 				return gorm.ErrInvalidData
 			}
 			now := time.Now()
+			// Lock the union of both updates in the same order as member removal.
+			var sessionIDs []uuid.UUID
+			if err := tx.Model(&models.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("starts_at > ? OR (is_recurring = ? AND recurring_rsvp_deadline IS NOT NULL)", now, true).
+				Order("id").Pluck("id", &sessionIDs).Error; err != nil {
+				return err
+			}
 			if err := tx.Model(&models.Session{}).Where("starts_at > ?", now).
 				Updates(map[string]any{"rsvp_deadline": gorm.Expr("starts_at - (? * INTERVAL '1 hour')", hours), "updated_at": now}).Error; err != nil {
 				return err

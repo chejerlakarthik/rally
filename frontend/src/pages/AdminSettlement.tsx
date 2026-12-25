@@ -195,7 +195,10 @@ export function SettlementForm({ sessionId, amend }: { sessionId?: string; amend
         );
         setEstimatedCount(shortage?.required_units ?? seeded.totals.shuttle_units);
         setShortfall(shortage);
-        setPreview(shortage ? null : seeded);
+        setPreview(shortage || seeded.roster_needs_review ? null : seeded);
+        if (seeded.roster_needs_review) {
+          setError('This roster includes a former or unapproved member. Remove their lines or add the guest again with an approved payer before settling.');
+        }
         hasSeeded.current = true;
       } catch (err) {
         if (!active) return;

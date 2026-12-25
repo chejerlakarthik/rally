@@ -14,32 +14,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RSVPCanceller withdraws a member from a session. UserService needs it when
-// removing a member: a removed player still holding a confirmed spot in an
-// upcoming session blocks someone who could actually turn up.
-//
-// It is an interface rather than a *RSVPService so that removal does not drag
-// the notification fan-out into every test that touches membership. The concrete
-// implementation is RSVPService, which owns the session row lock and the
-// waitlist promotion that freeing a spot triggers.
-type RSVPCanceller interface {
-	DeleteRSVP(sessionID, userID uuid.UUID, byAdmin bool) error
-}
-
 type UserService struct {
 	adminEmail string
-	rsvps      RSVPCanceller
 }
 
 func NewUserService(adminEmail string) *UserService {
 	return &UserService{adminEmail: adminEmail}
-}
-
-// WithRSVPs supplies the canceller used when removing a member. Without it,
-// removal still succeeds but leaves the member's upcoming RSVPs in place.
-func (s *UserService) WithRSVPs(rsvps RSVPCanceller) *UserService {
-	s.rsvps = rsvps
-	return s
 }
 
 // NormalizeEmail puts an address into the one form the database stores and
@@ -155,8 +135,12 @@ func (s *UserService) adoptInvite(existing *models.User, profile *Auth0Profile) 
 		fields["profile_picture"] = profile.Picture
 	}
 	if s.adminEmail != "" && existing.Email == NormalizeEmail(s.adminEmail) {
-		fields["role"] = models.RoleAdmin
-		fields["membership_status"] = models.MembershipApproved
+		// `existing` may predate a removal. The bootstrap must never undo a
+		// committed removal, so the stored status decides inside the write.
+		fields["role"] = gorm.Expr("CASE WHEN membership_status = ? THEN role ELSE ? END",
+			models.MembershipRemoved, models.RoleAdmin)
+		fields["membership_status"] = gorm.Expr("CASE WHEN membership_status = ? THEN membership_status ELSE ? END",
+			models.MembershipRemoved, models.MembershipApproved)
 	}
 
 	// Matching the placeholder that was read makes the claim atomic: a second
@@ -326,7 +310,7 @@ func (s *UserService) ListPendingJoinRequests() ([]models.User, error) {
 	return users, nil
 }
 
-// ApproveJoinRequest approves a user's membership request
+// ApproveJoinRequest approves a pending user and provisions their account.
 func (s *UserService) ApproveJoinRequest(userID uuid.UUID) (*models.User, error) {
 	var user models.User
 	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
@@ -359,7 +343,7 @@ func (s *UserService) ApproveJoinRequest(userID uuid.UUID) (*models.User, error)
 	return approved, nil
 }
 
-// RejectJoinRequest rejects a user's membership request
+// RejectJoinRequest rejects a pending user's membership request.
 func (s *UserService) RejectJoinRequest(userID uuid.UUID) (*models.User, error) {
 	var user models.User
 	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
@@ -672,16 +656,33 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		if guestCount > 0 {
 			return fmt.Errorf("%s pays for %d confirmed guest booking(s). Assign a replacement payer in those sessions before removing this member", user.DisplayName(), guestCount)
 		}
-		balance, err := NewLedgerService().BalanceOfUser(user.ID)
+		var sessions []models.Session
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("starts_at > ? AND status <> ?", time.Now(), models.SessionStatusCancelled).
+			Where("EXISTS (SELECT 1 FROM rsvps WHERE rsvps.session_id = sessions.id AND rsvps.user_id = ?)", user.ID).
+			Order("id").Find(&sessions).Error; err != nil {
+			return err
+		}
+		var account models.Account
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", user.ID).First(&account).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		balance, err := balanceWithin(tx, user.ID)
 		if err != nil {
 			return err
 		}
 		if balance != 0 {
 			return fmt.Errorf("%s still has a balance of %s — settle up (record a withdrawal or top-up) before removing them", user.DisplayName(), formatCentsForHumans(balance))
 		}
-		// Check guest obligations before releasing any of the member's places.
-		if err := s.cancelUpcomingRSVPs(user.ID); err != nil {
-			return err
+		for _, session := range sessions {
+			if session.StartsAt == nil || !session.StartsAt.After(time.Now()) {
+				continue
+			}
+			err := deleteRSVPWithin(tx, session, user.ID, true)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("failed to release their spot in an upcoming session: %w", err)
+			}
 		}
 		// Write only the columns removal owns, never the whole row.
 		user.MembershipStatus = models.MembershipRemoved
@@ -823,32 +824,6 @@ func guardLastAdmin(tx *gorm.DB, user *models.User) error {
 	}
 	if others == 0 {
 		return ErrLastAdmin
-	}
-	return nil
-}
-
-// cancelUpcomingRSVPs withdraws a member from every session still ahead of them,
-// promoting whoever was waiting behind them. Sessions already played are left
-// alone: they are history, and settlement may already have charged for them.
-func (s *UserService) cancelUpcomingRSVPs(userID uuid.UUID) error {
-	if s.rsvps == nil {
-		return nil
-	}
-
-	var sessionIDs []uuid.UUID
-	err := database.DB.Model(&models.RSVP{}).
-		Joins("JOIN sessions ON sessions.id = rsvps.session_id").
-		Where("rsvps.user_id = ? AND sessions.starts_at > ? AND sessions.status <> ?",
-			userID, time.Now(), models.SessionStatusCancelled).
-		Pluck("rsvps.session_id", &sessionIDs).Error
-	if err != nil {
-		return err
-	}
-
-	for _, sessionID := range sessionIDs {
-		if err := s.rsvps.DeleteRSVP(sessionID, userID, true); err != nil {
-			return fmt.Errorf("failed to release their spot in an upcoming session: %w", err)
-		}
 	}
 	return nil
 }

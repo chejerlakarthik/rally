@@ -1,4 +1,10 @@
+import { formatInTimeZone } from 'date-fns-tz';
 import type { Session, TimeFormat } from '../types';
+
+/** Session dates are Sydney calendar dates, including when the API serializes one at midnight UTC. */
+export function formatSessionDate(value: string, pattern: string): string {
+  return formatInTimeZone(`${value.slice(0, 10)}T00:00:00Z`, 'UTC', pattern);
+}
 
 // Session times are already Sydney wall-clock times. Do not apply the
 // browser's timezone to them when changing the display format.

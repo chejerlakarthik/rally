@@ -170,7 +170,7 @@ An admin publishes an ad hoc announcement to approved members. Session cancellat
 
 - **SC-001**: All no-device and legacy-preference fixtures show no push setup; no setup label claims confirmed delivery.
 - **SC-002**: Members see zero category/master switches, can enroll a supported device in one explicit action, and can disable that device without affecting another.
-- **SC-003**: In healthy operation, eligible reminder work is processed within five minutes after each due instant, never before it; responded, closed and cancelled cases receive none.
+- **SC-003**: In healthy operation, eligible reminder work is processed on the first scheduled drain inside its useful window. The [deployment cadence](../../DEPLOY.md#private-notification-worker) covers the default second-reminder window. A shorter custom window can fall between drains. Responded, closed and cancelled cases receive no reminder.
 - **SC-004**: Every committed test split creates one logical receipt per included member, with exact committed amounts; rollback and duplicate-confirmation cases create none or no additional receipt respectively.
 - **SC-005**: Every category reaches its specified destination from foreground, background and history clicks, including after sign-in.
 - **SC-006**: Repeated/concurrent trigger tests create zero duplicate logical events; restart tests leave zero committed actions without their associated notification intent.

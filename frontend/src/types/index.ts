@@ -548,6 +548,7 @@ export interface SettlementPreview {
   };
   lines: ChargeLine[];
   stock_after: { units: number; amount_cents: number };
+  roster_needs_review?: boolean;
 }
 
 export interface ImportedSession {

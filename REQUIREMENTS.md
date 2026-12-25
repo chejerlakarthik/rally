@@ -1,4 +1,9 @@
-# Badminton Club Management App - Requirements
+# Badminton Club Management App - Original MVP Requirements
+
+This document preserves the MVP proposal. See the [codebase overview](CODEBASE_SUMMARY.md)
+for the current app, [configurable RSVP deadlines](specs/008-rsvp-deadlines/spec.md) for
+the scheduling policy, and [notification delivery](specs/011-notification-delivery/spec.md)
+for the current notification behavior. Capacity now uses an automatic waitlist.
 
 ## Overview
 A full-stack application to manage a badminton club, including member management, session scheduling, and RSVP tracking.

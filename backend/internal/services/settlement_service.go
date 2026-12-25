@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,11 +59,11 @@ type SettleInput struct {
 	Lines           []LineInput
 	SettledBy       uuid.UUID
 
-	// expenseForm marks a settlement from the simple expense form, which also
-	// requires a finished session and approved members at posting time. The
-	// advanced form applies the same rules with or without a shuttle count, so
-	// what it previews is what it can post.
+	// The simple form requires a finished session without guests.
 	expenseForm bool
+	// If the caller omitted participant IDs, the mapped lines must still match
+	// the confirmed roster when the session lock is acquired.
+	defaultExpenseRoster bool
 }
 
 // BandView is what one band of the night cost and how it was shared.
@@ -97,12 +98,13 @@ type StockView struct {
 
 // SettlementPreview is what the form shows, and exactly what settling will post.
 type SettlementPreview struct {
-	HourBands   []BandView           `json:"hour_bands,omitempty"`
-	Fingerprint string               `json:"fingerprint,omitempty"`
-	Bands       map[string]*BandView `json:"bands"`
-	Totals      SettlementTotals     `json:"totals"`
-	Lines       []ChargeLineView     `json:"lines"`
-	StockAfter  StockView            `json:"stock_after"`
+	HourBands         []BandView           `json:"hour_bands,omitempty"`
+	RosterNeedsReview bool                 `json:"roster_needs_review,omitempty"`
+	Fingerprint       string               `json:"fingerprint,omitempty"`
+	Bands             map[string]*BandView `json:"bands"`
+	Totals            SettlementTotals     `json:"totals"`
+	Lines             []ChargeLineView     `json:"lines"`
+	StockAfter        StockView            `json:"stock_after"`
 }
 
 // rates carries the values actually used, after club defaults are applied.
@@ -190,11 +192,10 @@ func (s *SettlementService) resolveRates(in SettleInput) (rates, error) {
 //
 // No-shows are included deliberately. The court was booked for them, so the
 // default is that they pay; the admin removes anyone they decide not to charge.
-func (s *SettlementService) defaultLines(sessionID uuid.UUID, hasExtra bool) ([]LineInput, error) {
+func defaultSettlementLines(db *gorm.DB, sessionID uuid.UUID, hasExtra bool) ([]LineInput, error) {
 	var rsvps []models.RSVP
-	if err := database.DB.
-		Where("session_id = ? AND status IN ?", sessionID,
-			[]models.RSVPStatus{models.RSVPStatusIn, models.RSVPStatusWaitlisted}).
+	if err := db.
+		Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
 		Order("rsvp_timestamp ASC").
 		Find(&rsvps).Error; err != nil {
 		return nil, err
@@ -202,14 +203,11 @@ func (s *SettlementService) defaultLines(sessionID uuid.UUID, hasExtra bool) ([]
 
 	lines := make([]LineInput, 0, len(rsvps))
 	for _, rsvp := range rsvps {
-		// A waitlisted player who never got promoted did not play.
-		if rsvp.Status != models.RSVPStatusIn {
-			continue
-		}
 		lines = append(lines, LineInput{UserID: rsvp.UserID, InBase: true, InExtra: hasExtra})
 	}
 	var guests []models.GuestRSVP
-	if err := database.DB.Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).Order("rsvp_timestamp ASC, id ASC").Find(&guests).Error; err != nil {
+	if err := db.Where("session_id = ? AND status = ?", sessionID, models.RSVPStatusIn).
+		Order("rsvp_timestamp ASC, id ASC").Find(&guests).Error; err != nil {
 		return nil, err
 	}
 	for _, guest := range guests {
@@ -233,9 +231,22 @@ func (s *SettlementService) Preview(in SettleInput) (*SettlementPreview, error) 
 
 	lines := in.Lines
 	if lines == nil {
-		lines, err = s.defaultLines(in.SessionID, r.hasExtra())
+		lines, err = defaultSettlementLines(database.DB, in.SessionID, r.hasExtra())
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	rosterNeedsReview := false
+	if len(lines) > 0 {
+		if err := validateSettlementMembers(database.DB, lines); err != nil {
+			domainErr, ok := AsLedgerError(err)
+			if in.Lines != nil || !ok || domainErr.Code != CodeNotSettleable {
+				return nil, err
+			}
+			// Keep historical RSVPs and guest lines in the seed so the admin
+			// can choose which lines to remove or assign to an approved payer.
+			rosterNeedsReview = true
 		}
 	}
 
@@ -247,6 +258,10 @@ func (s *SettlementService) Preview(in SettleInput) (*SettlementPreview, error) 
 	preview, _, err := s.cost(in.SessionID, r, lines, stock, nil)
 	if err != nil {
 		return nil, err
+	}
+	if rosterNeedsReview {
+		preview.RosterNeedsReview = true
+		preview.Fingerprint = ""
 	}
 	return preview, nil
 }
@@ -528,32 +543,74 @@ func (s *SettlementService) lineViews(lines []LineInput, amounts []int64) ([]Cha
 
 // Settle posts the settlement.
 //
-// Everything happens inside one database transaction that first locks the
-// session row, mirroring the RSVP capacity pattern: under that lock the
-// check-then-act sequence for "is this already settled?" is safe, and two
-// simultaneous requests resolve to exactly one settlement.
+// Lock current membership before the session and accounts. Default attendance
+// is read again under the session lock, and a newly discovered payer requires
+// acquiring a fresh membership lock set in a new transaction.
 func (s *SettlementService) Settle(in SettleInput) (*models.Settlement, *SettlementPreview, error) {
 	var settlement *models.Settlement
 	var preview *SettlementPreview
-
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockFinancialTransactions(tx); err != nil {
-			return err
+	for range 3 {
+		lines := in.Lines
+		if lines == nil {
+			var err error
+			lines, err = defaultSettlementLines(database.DB, in.SessionID, false)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
-		var session models.Session
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			First(&session, "id = ?", in.SessionID).Error; err != nil {
-			return err
+		ids := make([]uuid.UUID, 0, len(lines)+1)
+		ids = append(ids, in.SettledBy)
+		for _, line := range lines {
+			ids = append(ids, line.UserID)
 		}
-		var err error
-		settlement, preview, _, err = s.settleWithin(tx, session, in, settleOptions{})
-		return err
-	})
-	if err != nil {
-		return nil, nil, err
+		err := database.DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockFinancialTransactions(tx); err != nil {
+				return err
+			}
+			var members []models.User
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+				Where("id IN ?", ids).Order("id").Find(&members).Error; err != nil {
+				return err
+			}
+			approved := make(map[uuid.UUID]bool, len(members))
+			for _, member := range members {
+				approved[member.ID] = member.IsApproved()
+			}
+			if err := requireMoneyActor(tx, in.SettledBy); err != nil {
+				return err
+			}
+			var session models.Session
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				First(&session, "id = ?", in.SessionID).Error; err != nil {
+				return err
+			}
+			var err error
+			settlement, preview, _, err = s.settleWithin(tx, session, in, settleOptions{approvedMembers: approved})
+			return err
+		})
+		if errors.Is(err, errSettlementRosterChanged) && in.Lines == nil {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return settlement, preview, nil
 	}
+	return nil, nil, errSettlementAttendanceChanged()
+}
 
-	return settlement, preview, nil
+func idsForSettlementLines(lines []LineInput) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(lines))
+	for _, line := range lines {
+		ids = append(ids, line.UserID)
+	}
+	return ids
+}
+
+var errSettlementRosterChanged = errors.New("settlement attendance contains an unlocked member")
+
+func errSettlementAttendanceChanged() error {
+	return newLedgerError("preview_changed", 409, "Attendance changed. Review a new preview before confirming.")
 }
 
 // settleOptions carries what an amend changes about posting a settlement.
@@ -573,6 +630,8 @@ type settleOptions struct {
 	// originalMembers lets a member who is no longer approved stay on an amended
 	// settlement when they were on the original. nil applies no member rule.
 	originalMembers map[uuid.UUID]bool
+	// approvedMembers records current eligibility for members locked by initial settlement.
+	approvedMembers map[uuid.UUID]bool
 }
 
 // settleWithin posts a settlement in the caller's transaction. The caller holds
@@ -602,7 +661,7 @@ func (s *SettlementService) settleWithin(tx *gorm.DB, session models.Session, in
 
 	lines := in.Lines
 	if lines == nil {
-		lines, err = s.defaultLines(in.SessionID, r.hasExtra())
+		lines, err = defaultSettlementLines(tx, in.SessionID, r.hasExtra())
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -611,23 +670,43 @@ func (s *SettlementService) settleWithin(tx *gorm.DB, session models.Session, in
 		return nil, nil, nil, ErrNotSettleable("Nobody is on this settlement.")
 	}
 
-	// Acquire all affected account locks in the ledger's global order before
-	// reading stock. Locking stock alone first can deadlock with a purchase.
-	var accounts []models.Account
-	ids := make([]uuid.UUID, 0, len(lines))
-	for _, line := range lines {
-		ids = append(ids, line.UserID)
-	}
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("kind != ? OR user_id IN ?", models.AccountKindPlayer, ids).Order("id").Find(&accounts).Error; err != nil {
-		return nil, nil, nil, err
+	if opts.approvedMembers != nil {
+		for _, line := range lines {
+			approved, locked := opts.approvedMembers[line.UserID]
+			if !locked && in.Lines == nil {
+				return nil, nil, nil, errSettlementRosterChanged
+			}
+			if !approved {
+				return nil, nil, nil, ErrNotSettleable("Each participant must be an approved club member.")
+			}
+		}
 	}
 	if in.expenseForm {
 		if session.EndsAt == nil || !session.EndsAt.Before(utils.NowInSydney()) {
 			return nil, nil, nil, ErrNotSettleable("This session has not finished yet.")
 		}
-		if err := validateExpenseMembers(tx, lines); err != nil {
+		if err := rejectExpenseGuests(tx, session.ID); err != nil {
 			return nil, nil, nil, err
 		}
+	}
+
+	if in.defaultExpenseRoster {
+		var attendance struct{ Selected, Total int64 }
+		if err := tx.Model(&models.RSVP{}).
+			Select("COUNT(*) FILTER (WHERE user_id IN ?) AS selected, COUNT(*) AS total", idsForSettlementLines(lines)).
+			Where("session_id = ? AND status = ?", session.ID, models.RSVPStatusIn).Scan(&attendance).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		if attendance.Selected != int64(len(lines)) || attendance.Total != attendance.Selected {
+			return nil, nil, nil, errSettlementAttendanceChanged()
+		}
+	}
+
+	// Acquire all affected account locks in the ledger's global order before
+	// reading stock. Locking stock alone first can deadlock with a purchase.
+	var accounts []models.Account
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("kind != ? OR user_id IN ?", models.AccountKindPlayer, idsForSettlementLines(lines)).Order("id").Find(&accounts).Error; err != nil {
+		return nil, nil, nil, err
 	}
 	if opts.originalMembers != nil {
 		if err := validateAmendMembers(tx, lines, opts.originalMembers); err != nil {
@@ -754,7 +833,7 @@ func (s *SettlementService) movements(
 		if amounts[i] == 0 {
 			continue
 		}
-		accountID, err := s.ledger.PlayerAccountID(line.UserID)
+		accountID, err := playerAccountID(tx, line.UserID)
 		if err != nil {
 			return nil, err
 		}
@@ -816,12 +895,15 @@ func (s *SettlementService) ReverseSettlement(settlementID uuid.UUID, reason str
 		if err := lockFinancialTransactions(tx); err != nil {
 			return err
 		}
-		// SHARE-lock the charged members before the session, as the money
-		// runner does, so none can be removed while their charge comes back.
-		if len(members) > 0 {
-			if err := lockMoneyMembers(tx, members); err != nil {
-				return err
-			}
+		// Authorize legacy reversals under the same member locks as keyed requests.
+		if !slices.Contains(members, reversedBy) {
+			members = append(members, reversedBy)
+		}
+		if err := lockMoneyMembers(tx, members); err != nil {
+			return err
+		}
+		if err := requireMoneyActor(tx, reversedBy); err != nil {
+			return err
 		}
 		var err error
 		reversal, err = s.reverseSettlementWithin(tx, reference.SessionID, settlementID, reversedBy, reversalOptions{Description: reason, Reason: reason})
@@ -831,6 +913,18 @@ func (s *SettlementService) ReverseSettlement(settlementID uuid.UUID, reason str
 		return nil, err
 	}
 	return reversal, nil
+}
+
+// ReplayableSettlementReversal resolves the immutable settlement version and uses
+// the same durable operation as a reversal submitted by transaction ID.
+func (s *SettlementService) ReplayableSettlementReversal(settlementID uuid.UUID, reason string, requestID uuid.UUID, actor *models.User) (*models.Transaction, error) {
+	var record models.Settlement
+	if err := database.DB.Model(&models.Settlement{}).
+		Joins("JOIN transactions t ON t.id = settlements.transaction_id AND t.session_id = settlements.session_id AND t.kind = ?", models.TxnSessionSettlement).
+		Where("settlements.id = ?", settlementID).First(&record).Error; err != nil {
+		return nil, err
+	}
+	return NewTransactionCorrector(s.ledger).Reverse(record.TransactionID, reason, requestID, actor)
 }
 
 // reverseSettlementWithin reverses a settlement in the caller's transaction,
