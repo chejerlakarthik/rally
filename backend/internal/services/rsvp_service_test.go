@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
+	"gorm.io/gorm/clause"
 )
 
 func TestOneCourtSessionHoldsSixPlayers(t *testing.T) {
@@ -629,5 +630,92 @@ func TestINRequiresResolvedSessionStart(t *testing.T) {
 	}
 	if _, err := rs.CreateOrUpdateRSVP(RSVPInput{session.ID, user.ID, models.RSVPStatusIn}, false); err == nil {
 		t.Fatal("accepted IN without resolved start")
+	}
+}
+
+func TestMemberRSVPWaitsForRemoval(t *testing.T) {
+	service, sessions, _ := newTestServices(t)
+	member := newUser(t, "departing")
+	creator := newUser(t, "creator")
+	session := newSession(t, sessions, creator.ID, 1)
+
+	gate := database.DB.Begin()
+	defer gate.Rollback()
+	var pid int
+	if err := gate.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&member, "id = ?", member.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.CreateOrUpdateRSVP(RSVPInput{SessionID: session.ID, UserID: member.ID, Status: models.RSVPStatusIn}, true)
+		done <- err
+	}()
+	foundationWaitForBlocker(t, pid)
+	if err := gate.Model(&member).Updates(map[string]any{"membership_status": models.MembershipRemoved, "role": models.RolePending}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "player must be an approved member" {
+			t.Fatalf("expected approval refusal, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RSVP did not finish after removal")
+	}
+	var count int64
+	if err := database.DB.Model(&models.RSVP{}).Where("session_id = ? AND user_id = ?", session.ID, member.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("RSVP count after removal = %d, err = %v", count, err)
+	}
+}
+
+func TestRemovalReleasesRSVPCommittedFirst(t *testing.T) {
+	_, sessions, _ := newTestServices(t)
+	member := newUser(t, "departing")
+	admin := newUser(t, "admin")
+	promoteAdmin(t, &admin)
+	session := newSession(t, sessions, admin.ID, 1)
+
+	gate := database.DB.Begin()
+	defer gate.Rollback()
+	var pid int
+	if err := gate.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Exec("SELECT id FROM users WHERE id = ? FOR SHARE", member.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Exec("SELECT id FROM sessions WHERE id = ? FOR UPDATE", session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Create(&models.RSVP{SessionID: session.ID, UserID: member.ID, Status: models.RSVPStatusIn, RSVPTimestamp: time.Now()}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewUserService("").RemoveMember(member.ID, admin.ID)
+		done <- err
+	}()
+	foundationWaitForBlocker(t, pid)
+	if err := gate.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("removal did not finish after RSVP commit")
+	}
+	var count int64
+	if err := database.DB.Model(&models.RSVP{}).Where("session_id = ? AND user_id = ?", session.ID, member.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("RSVP count after removal = %d, err = %v", count, err)
 	}
 }

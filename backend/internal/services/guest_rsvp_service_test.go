@@ -147,7 +147,7 @@ func TestGuestRSVPVisibilityAndSettlementDefaults(t *testing.T) {
 	if err != nil || len(upcoming) != 1 || len(upcoming[0].GuestRSVPs) != 2 {
 		t.Fatalf("missing guest list: %v %+v", err, upcoming)
 	}
-	lines, err := NewSettlementService(NewLedgerService()).defaultLines(session.ID, true)
+	lines, err := defaultSettlementLines(database.DB, session.ID, true)
 	if err != nil || len(lines) != 2 {
 		t.Fatalf("bad lines: %v %+v", err, lines)
 	}
@@ -253,7 +253,7 @@ func TestGuestRSVPOutExcludedAndPayerCanBeCorrected(t *testing.T) {
 		t.Fatal(err)
 	}
 	settlement := NewSettlementService(NewLedgerService())
-	lines, err := settlement.defaultLines(session.ID, false)
+	lines, err := defaultSettlementLines(database.DB, session.ID, false)
 	if err != nil || len(lines) != 0 {
 		t.Fatalf("OUT guest was charged: %v %+v", err, lines)
 	}
@@ -261,7 +261,7 @@ func TestGuestRSVPOutExcludedAndPayerCanBeCorrected(t *testing.T) {
 	if _, err := rs.SaveGuestRSVP(in); err != nil {
 		t.Fatal(err)
 	}
-	lines, err = settlement.defaultLines(session.ID, false)
+	lines, err = defaultSettlementLines(database.DB, session.ID, false)
 	if err != nil || len(lines) != 1 || lines[0].UserID != nextPayer.ID {
 		t.Fatalf("wrong payer: %v %+v", err, lines)
 	}

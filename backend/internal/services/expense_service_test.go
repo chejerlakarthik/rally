@@ -9,6 +9,7 @@ import (
 	"github.com/weekday-masters/backend/internal/utils"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestExpenseExtraHourGroupValidation(t *testing.T) {
@@ -334,5 +335,53 @@ func TestExpenseDefaultsAndUnsettledList(t *testing.T) {
 	items, err = s.ListUnsettledSessions()
 	if err != nil || len(items) != 2 {
 		t.Fatalf("reversed session missing: %+v %v", items, err)
+	}
+}
+
+func TestExpenseConfirmRejectsChangedImplicitAttendance(t *testing.T) {
+	f := newSettlementFixture(t, 24, 10000)
+	expenses := NewExpenseService(f.settlement, f.ledger)
+	first := f.member(t, "confirmed")
+	added := f.member(t, "late attendance")
+	rsvps := NewRSVPService()
+	if _, err := rsvps.CreateOrUpdateRSVP(RSVPInput{SessionID: f.session.ID, UserID: first.ID, Status: models.RSVPStatusIn}, true); err != nil {
+		t.Fatal(err)
+	}
+	input := ExpenseInput{TotalHours: 2, ShuttlesUsed: ptrInt(2)}
+	preview, err := expenses.Preview(f.session.ID, input, &f.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedPreview = preview.Fingerprint
+
+	gate := database.DB.Begin()
+	defer gate.Rollback()
+	var pid int
+	if err := gate.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Exec("SELECT id FROM sessions WHERE id = ? FOR UPDATE", f.session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := expenses.Confirm(f.session.ID, input, &f.admin)
+		done <- err
+	}()
+	foundationWaitForBlocker(t, pid)
+	if err := gate.Create(&models.RSVP{SessionID: f.session.ID, UserID: added.ID, Status: models.RSVPStatusIn, RSVPTimestamp: time.Now()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		protocolErrorCode(t, err, "preview_changed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("expense confirmation did not finish after attendance changed")
+	}
+	if posted, err := f.settlement.LiveSettlementForSession(f.session.ID); err != nil || posted != nil {
+		t.Fatalf("stale roster was settled: %+v, err = %v", posted, err)
 	}
 }

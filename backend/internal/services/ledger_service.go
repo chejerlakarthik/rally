@@ -247,8 +247,12 @@ func ensurePlayerAccount(db *gorm.DB, userID uuid.UUID, name string) (uuid.UUID,
 // PlayerAccountID looks up a member's account, creating it if approval predated
 // this feature.
 func (s *LedgerService) PlayerAccountID(userID uuid.UUID) (uuid.UUID, error) {
+	return playerAccountID(database.DB, userID)
+}
+
+func playerAccountID(db *gorm.DB, userID uuid.UUID) (uuid.UUID, error) {
 	var account models.Account
-	err := database.DB.Where("user_id = ?", userID).First(&account).Error
+	err := db.Where("user_id = ?", userID).First(&account).Error
 	if err == nil {
 		return account.ID, nil
 	}
@@ -257,10 +261,10 @@ func (s *LedgerService) PlayerAccountID(userID uuid.UUID) (uuid.UUID, error) {
 	}
 
 	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
+	if err := db.First(&user, "id = ?", userID).Error; err != nil {
 		return uuid.Nil, err
 	}
-	return s.EnsurePlayerAccount(userID, user.DisplayName())
+	return ensurePlayerAccount(db, userID, user.DisplayName())
 }
 
 // --- balances -------------------------------------------------------------

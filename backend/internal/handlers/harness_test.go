@@ -43,7 +43,7 @@ func newHarness(t *testing.T) *harness {
 
 	sessionService := services.NewSessionService()
 	rsvpService := services.NewRSVPService()
-	userService := services.NewUserService("").WithRSVPs(rsvpService)
+	userService := services.NewUserService("")
 	notificationService := services.NewNotificationService(services.NotificationConfig{})
 	ledgerService := services.NewLedgerService()
 	settlementService := services.NewSettlementService(ledgerService)

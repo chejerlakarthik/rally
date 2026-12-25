@@ -164,6 +164,12 @@ func (h *SettlementHandler) SettleSession(c *gin.Context) {
 	})
 }
 
+type reverseRequest struct {
+	Reason      string     `json:"reason"`
+	Description string     `json:"description"`
+	RequestID   *uuid.UUID `json:"request_id"`
+}
+
 // ReverseSettlement unwinds a settled session so it can be settled again.
 func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 	admin, err := middleware.GetUserFromContext(c)
@@ -187,6 +193,15 @@ func (h *SettlementHandler) ReverseSettlement(c *gin.Context) {
 	reason := req.Reason
 	if reason == "" {
 		reason = req.Description
+	}
+	if req.RequestID != nil {
+		txn, err := h.settlementService.ReplayableSettlementReversal(settlementID, reason, *req.RequestID, admin)
+		if err != nil {
+			respondCorrectionError(c, err)
+			return
+		}
+		c.JSON(http.StatusCreated, txn)
+		return
 	}
 	reason, err = services.ValidateCorrectionReason(reason)
 	if err != nil {

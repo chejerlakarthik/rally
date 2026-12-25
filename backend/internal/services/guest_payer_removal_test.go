@@ -15,7 +15,7 @@ func TestRemoveGuestPayerRequiresReplacement(t *testing.T) {
 	payer := f.member(t, "payer")
 	replacement := f.member(t, "replacement")
 	rs := NewRSVPService()
-	us := NewUserService("").WithRSVPs(rs)
+	us := NewUserService("")
 	session := newSession(t, f.sessions, f.admin.ID, 1)
 	rsvpIn(t, rs, session.ID, payer.ID)
 	guest := addGuest(t, rs, session.ID, payer.ID, "Alex")
@@ -114,7 +114,7 @@ func TestRemoveGuestPayerSessionStates(t *testing.T) {
 					}
 				}
 			}
-			_, err := NewUserService("").WithRSVPs(rs).RemoveMember(payer.ID, f.admin.ID)
+			_, err := NewUserService("").RemoveMember(payer.ID, f.admin.ID)
 			wantBlocked := state == "upcoming" || state == "past unsettled" || state == "reversed"
 			if wantBlocked && (err == nil || !strings.Contains(err.Error(), "replacement payer")) {
 				t.Fatalf("expected guest obligation to block removal, got %v", err)
@@ -129,7 +129,7 @@ func TestRemoveGuestPayerSessionStates(t *testing.T) {
 func TestConcurrentGuestSaveAndPayerRemoval(t *testing.T) {
 	rs, ss, _ := newTestServices(t)
 	admin := newUser(t, "admin")
-	us := NewUserService("").WithRSVPs(rs)
+	us := NewUserService("")
 	for i := 0; i < 12; i++ {
 		payer := newUser(t, "payer")
 		session := newSession(t, ss, admin.ID, 1)

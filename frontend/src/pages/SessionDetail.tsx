@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Calendar, Clock, Users, MapPin, AlertCircle, Loader2 } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import { isAxiosError } from 'axios';
 import { useSessionRSVPTiming } from '../hooks/useSessionRSVPTiming';
 import { useAuth } from '../context/useAuth';
 import { api } from '../services/api';
 import type { Club, Session, RSVPSummary, SelectableRSVPStatus, RSVP, GuestRSVP } from '../types';
-import { formatSessionTimeRange, formatSessionVenue } from '../utils/session-display';
+import { formatSessionDate, formatSessionTimeRange, formatSessionVenue } from '../utils/session-display';
 import { sessionResponses } from '../utils/player-responses';
 import RSVPButton from '../components/rsvp/RSVPButton';
 import PlayerList from '../components/rsvp/PlayerList';
@@ -94,7 +93,6 @@ export default function SessionDetail() {
     );
   }
 
-  const sessionDate = parseISO(session.session_date);
   const isCancelled = session.status === 'cancelled';
   const emphasizeResults = !isCancelled && startsAt <= now;
   const responseLabel = myRsvp ? {
@@ -111,7 +109,7 @@ export default function SessionDetail() {
   const capacityNotice = isWaitlisted
     ? {
         title: `You're on the waitlist${myRsvp?.waitlist_position ? ` at position #${myRsvp.waitlist_position}` : ''}`,
-        body: "This session is full. We'll confirm you automatically — and notify you — as soon as a spot opens up.",
+        body: "This session is full. We'll confirm your place automatically when a spot opens up. Check this session for your status.",
       }
     : isFull && myRsvp?.status !== 'in'
       ? {
@@ -156,7 +154,7 @@ export default function SessionDetail() {
               <Calendar className="w-5 h-5 text-primary-600" />
             </div>
             <div>
-              <p className="font-medium">{format(sessionDate, 'EEEE, d MMMM yyyy')}</p>
+              <p className="font-medium">{formatSessionDate(session.session_date, 'EEEE, d MMMM yyyy')}</p>
               <p className="text-slate-500">Date</p>
             </div>
           </div>

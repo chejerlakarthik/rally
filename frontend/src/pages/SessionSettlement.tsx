@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { formatInTimeZone } from 'date-fns-tz';
 import { ArrowLeft, Loader2, PencilLine } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 import SettlementBreakdown from '../components/settlement/SettlementBreakdown';
@@ -61,16 +61,16 @@ export default function SessionSettlement() {
 
       <div>
         <h1 className="text-lg font-semibold text-slate-900">{view.session.title}</h1>
-        {view.session.ends_at && (
+        {(view.session.starts_at || view.session.ends_at) && (
           <p className="text-sm text-slate-500 mt-0.5">
-            {format(parseISO(view.session.ends_at), 'EEEE d MMMM yyyy')}
+            {formatInTimeZone(view.session.starts_at || view.session.ends_at, 'Australia/Sydney', 'EEEE d MMMM yyyy')}
           </p>
         )}
       </div>
 
       {view.reversed_at && (
         <div className="rounded-lg border border-secondary-300 bg-secondary-50 p-3 text-sm text-secondary-900">
-          This settlement was reversed on {format(parseISO(view.reversed_at), 'd MMM yyyy')}.
+          This settlement was reversed on {formatInTimeZone(view.reversed_at, 'Australia/Sydney', 'd MMM yyyy')}.
         </div>
       )}
 

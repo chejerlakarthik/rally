@@ -276,7 +276,7 @@ func TestUpdateMemberDetails_RejectsCollisionsAndEmptyNames(t *testing.T) {
 func TestRemoveMember_KeepsTheRowAndFreesUpcomingSpots(t *testing.T) {
 	requireDB(t)
 	rsvps := NewRSVPService()
-	us := NewUserService("").WithRSVPs(rsvps)
+	us := NewUserService("")
 
 	admin := invite(t, us, "admin@example.com", "The Admin")
 	if _, err := us.UpdateMemberDetails(admin.ID, UpdateMemberInput{Role: rolePtr(models.RoleAdmin)}); err != nil {
@@ -616,5 +616,90 @@ func TestUpdateProfile_RefusesAnOverlongNickname(t *testing.T) {
 	atLimit := strings.Repeat("x", MaxNicknameLength)
 	if _, err := us.UpdateProfile(user.ID, UpdateProfileInput{Nickname: &atLimit}); err != nil {
 		t.Fatalf("a nickname at the limit should be accepted, got %v", err)
+	}
+}
+
+func TestRemoveMemberRollsBackReleasedBookings(t *testing.T) {
+	rsvps, sessions, _ := newTestServices(t)
+	admin := newUser(t, "admin")
+	promoteAdmin(t, &admin)
+	member := newUser(t, "departing")
+	first := newSession(t, sessions, admin.ID, 1)
+	second := newSession(t, sessions, admin.ID, 1)
+	waitlisted := newUser(t, "waitlisted")
+	for _, player := range newUsers(t, 5) {
+		rsvpIn(t, rsvps, first.ID, player.ID)
+	}
+	rsvpIn(t, rsvps, first.ID, member.ID)
+	rsvpIn(t, rsvps, first.ID, waitlisted.ID)
+	rsvpIn(t, rsvps, second.ID, member.ID)
+
+	if err := database.DB.Exec(`CREATE FUNCTION reject_member_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.membership_status = 'removed' THEN RAISE EXCEPTION 'forced removal failure'; END IF;
+  RETURN NEW;
+END $$`).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.DB.Exec("DROP FUNCTION reject_member_removal() CASCADE").Error; err != nil {
+			t.Error(err)
+		}
+	})
+	if err := database.DB.Exec("CREATE TRIGGER reject_member_removal BEFORE UPDATE OF membership_status ON users FOR EACH ROW EXECUTE FUNCTION reject_member_removal()").Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewUserService("")
+	if _, err := service.RemoveMember(member.ID, admin.ID); err == nil || !strings.Contains(err.Error(), "forced removal failure") {
+		t.Fatalf("expected the final membership write to fail, got %v", err)
+	}
+	stored, err := service.GetUserByID(member.ID)
+	if err != nil || stored.MembershipStatus != models.MembershipApproved {
+		t.Fatalf("member should remain approved: %+v, err = %v", stored, err)
+	}
+	if statusOf(t, rsvps, first.ID, member.ID).Status != models.RSVPStatusIn ||
+		statusOf(t, rsvps, second.ID, member.ID).Status != models.RSVPStatusIn ||
+		statusOf(t, rsvps, first.ID, waitlisted.ID).Status != models.RSVPStatusWaitlisted {
+		t.Fatal("failed removal changed attendance")
+	}
+}
+
+func TestMemberRemovalAndRoleChangeKeepAnApprovedAdmin(t *testing.T) {
+	requireDB(t)
+	first, second := newUser(t, "first admin"), newUser(t, "second admin")
+	promoteAdmin(t, &first)
+	promoteAdmin(t, &second)
+	us := NewUserService("")
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := us.UpdateUserRole(first.ID, models.RolePlayer)
+		done <- err
+	}()
+	go func() {
+		<-start
+		_, err := us.RemoveMember(second.ID, first.ID)
+		done <- err
+	}()
+	close(start)
+	var successes int
+	for range 2 {
+		select {
+		case err := <-done:
+			if err == nil {
+				successes++
+			} else if !strings.Contains(err.Error(), "only admin") {
+				t.Errorf("unexpected role transition error: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("admin transitions did not finish")
+		}
+	}
+	var approvedAdmins int64
+	err := database.DB.Model(&models.User{}).Where("role = ? AND membership_status = ?", models.RoleAdmin, models.MembershipApproved).
+		Count(&approvedAdmins).Error
+	if successes != 1 || approvedAdmins != 1 || err != nil {
+		t.Fatalf("successful transitions = %d; approved admins = %d; err = %v", successes, approvedAdmins, err)
 	}
 }

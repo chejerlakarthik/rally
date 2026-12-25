@@ -141,3 +141,27 @@ test('upcoming attendance is labelled and results remain a secondary keyboard li
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL('/sessions/session-1/games');
 });
+
+test.describe('Sydney dates outside Sydney', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' });
+
+  test('the schedule and session details keep the Sydney calendar date', async ({ page }) => {
+    const data = detail({ session_date: '2026-10-16T00:00:00Z' });
+    await page.route(/\/api\/sessions(?:\?.*)?$/, route => json(route, [data.session]));
+    await page.route('**/api/sessions/session-1', route => json(route, data));
+    await page.goto('/sessions');
+    await page.getByRole('link', { name: 'Friday badminton, Friday, 16 October 2026' }).click();
+    await expect(page.getByText('Friday, 16 October 2026', { exact: true })).toBeVisible();
+  });
+
+  test('the native history card dates the game in Sydney', async ({ page }) => {
+    await page.route('**/api/sessions/history?**', route => json(route, {
+      items: [{ session_id: 'early-game', title: 'Early game', settled: false, player_count: 4,
+        total_cents: 0, starts_at: '2026-10-16T00:30:00+11:00', ends_at: '2026-10-16T02:30:00+11:00' }],
+      total: 1,
+    }));
+    await page.goto('/sessions');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByText('Fri 16 Oct 2026', { exact: true })).toBeVisible();
+  });
+});

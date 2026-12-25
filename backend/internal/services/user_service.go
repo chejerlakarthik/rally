@@ -14,32 +14,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RSVPCanceller withdraws a member from a session. UserService needs it when
-// removing a member: a removed player still holding a confirmed spot in an
-// upcoming session blocks someone who could actually turn up.
-//
-// It is an interface rather than a *RSVPService so that removal does not drag
-// the notification fan-out into every test that touches membership. The concrete
-// implementation is RSVPService, which owns the session row lock and the
-// waitlist promotion that freeing a spot triggers.
-type RSVPCanceller interface {
-	DeleteRSVP(sessionID, userID uuid.UUID, byAdmin bool) error
-}
-
 type UserService struct {
 	adminEmail string
-	rsvps      RSVPCanceller
 }
 
 func NewUserService(adminEmail string) *UserService {
 	return &UserService{adminEmail: adminEmail}
-}
-
-// WithRSVPs supplies the canceller used when removing a member. Without it,
-// removal still succeeds but leaves the member's upcoming RSVPs in place.
-func (s *UserService) WithRSVPs(rsvps RSVPCanceller) *UserService {
-	s.rsvps = rsvps
-	return s
 }
 
 // NormalizeEmail puts an address into the one form the database stores and
@@ -201,7 +181,7 @@ func (s *UserService) FindByAuth0ID(auth0ID string) (*models.User, error) {
 // SyncDisplayFields refreshes the cosmetic profile fields on an already-loaded user.
 // Email, role and membership status are deliberately not touchable here.
 func (s *UserService) SyncDisplayFields(user *models.User, name, profilePicture string) (*models.User, error) {
-	return s.updateProfileFields(user.ID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	return s.updateProfileFields(user.ID, false, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if name != "" {
 			fields["name"] = name
@@ -241,7 +221,7 @@ const MaxNicknameLength = 100
 // choose it; an admin can still correct it. Clearing it is allowed and falls
 // back to their first name — see models.User.DisplayName.
 func (s *UserService) UpdateProfile(userID uuid.UUID, input UpdateProfileInput) (*models.User, error) {
-	return s.updateProfileFields(userID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	return s.updateProfileFields(userID, false, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if input.PhoneNumber != nil {
 			fields["phone_number"] = strings.TrimSpace(*input.PhoneNumber)
@@ -328,27 +308,28 @@ func (s *UserService) RejectJoinRequest(userID uuid.UUID) (*models.User, error) 
 	return &user, nil
 }
 
-// UpdateUserRole updates a user's role
+// UpdateUserRole changes a role under the same roster guard as removal.
 func (s *UserService) UpdateUserRole(userID uuid.UUID, role models.UserRole) (*models.User, error) {
 	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockFinancialTransactions(tx); err != nil {
+			return err
+		}
+		if err := lockAdminRoster(tx); err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
+			return err
+		}
+		if err := validateRoleChange(tx, &user, role); err != nil {
+			return err
+		}
+		user.Role, user.UpdatedAt = role, time.Now()
+		return tx.Model(&user).Updates(map[string]any{"role": user.Role, "updated_at": user.UpdatedAt}).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	// Membership status is a separate column, and middleware trusts the role
-	// only together with approval — never mint an admin whose membership would
-	// let that trust be revisited later.
-	if role == models.RoleAdmin && !user.IsApproved() {
-		return nil, errors.New("only an approved member can be made an admin")
-	}
-
-	user.Role = role
-	user.UpdatedAt = time.Now()
-
-	if err := database.DB.Save(&user).Error; err != nil {
-		return nil, err
-	}
-
 	return &user, nil
 }
 
@@ -443,7 +424,7 @@ type UpdateMemberInput struct {
 // not ours: changing it here would not change how they sign in, and would
 // silently move them in or out of the ADMIN_EMAIL auto-promotion rule.
 func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberInput) (*models.User, error) {
-	return s.updateProfileFields(userID, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
+	return s.updateProfileFields(userID, input.Role != nil, func(tx *gorm.DB, current *models.User) (map[string]interface{}, error) {
 		fields := map[string]interface{}{}
 		if input.Name != nil {
 			name := strings.TrimSpace(*input.Name)
@@ -481,10 +462,8 @@ func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberIn
 				fields["email"] = email
 			}
 		}
-		// F002 will serialize the last-admin predicate across all role/status paths.
-		// Preserve the current guard here, but never copy a role from a stale row.
 		if input.Role != nil && *input.Role != current.Role {
-			if err := s.guardLastAdmin(current, *input.Role); err != nil {
+			if err := validateRoleChange(tx, current, *input.Role); err != nil {
 				return nil, err
 			}
 			fields["role"] = *input.Role
@@ -496,11 +475,16 @@ func (s *UserService) UpdateMemberDetails(userID uuid.UUID, input UpdateMemberIn
 // updateProfileFields owns the transaction for profile writes. The callback may
 // validate against the locked member and return only fields this request owns;
 // it must not write or acquire additional user/session locks.
-func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm.DB, *models.User) (map[string]interface{}, error)) (*models.User, error) {
+func (s *UserService) updateProfileFields(userID uuid.UUID, changesRole bool, fieldsFor func(*gorm.DB, *models.User) (map[string]interface{}, error)) (*models.User, error) {
 	var user models.User
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockFinancialTransactions(tx); err != nil {
 			return err
+		}
+		if changesRole {
+			if err := lockAdminRoster(tx); err != nil {
+				return err
+			}
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -554,8 +538,13 @@ func (s *UserService) updateProfileFields(userID uuid.UUID, fieldsFor func(*gorm
 func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, error) {
 	var user models.User
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		// NO KEY UPDATE blocks guest payer SHARE locks without blocking the
-		// foreign-key checks in the RSVP cancellation transactions below.
+		if err := lockFinancialTransactions(tx); err != nil {
+			return err
+		}
+		if err := lockAdminRoster(tx); err != nil {
+			return err
+		}
+		// Block new RSVPs, guest assignments and financial operations on this member.
 		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrMemberNotFound
@@ -568,7 +557,7 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		if user.MembershipStatus == models.MembershipRemoved {
 			return errors.New("member has already been removed")
 		}
-		if err := s.guardLastAdmin(&user, models.RolePending); err != nil {
+		if err := validateRoleChange(tx, &user, models.RolePending); err != nil {
 			return err
 		}
 
@@ -583,16 +572,33 @@ func (s *UserService) RemoveMember(userID, actorID uuid.UUID) (*models.User, err
 		if guestCount > 0 {
 			return fmt.Errorf("%s pays for %d confirmed guest booking(s). Assign a replacement payer in those sessions before removing this member", user.DisplayName(), guestCount)
 		}
-		balance, err := NewLedgerService().BalanceOfUser(user.ID)
+		var sessions []models.Session
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("starts_at > ? AND status <> ?", time.Now(), models.SessionStatusCancelled).
+			Where("EXISTS (SELECT 1 FROM rsvps WHERE rsvps.session_id = sessions.id AND rsvps.user_id = ?)", user.ID).
+			Order("id").Find(&sessions).Error; err != nil {
+			return err
+		}
+		var account models.Account
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", user.ID).First(&account).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		balance, err := balanceWithin(tx, user.ID)
 		if err != nil {
 			return err
 		}
 		if balance != 0 {
 			return fmt.Errorf("%s still has a balance of %s — settle up (record a withdrawal or top-up) before removing them", user.DisplayName(), formatCentsForHumans(balance))
 		}
-		// Check guest obligations before releasing any of the member's places.
-		if err := s.cancelUpcomingRSVPs(user.ID); err != nil {
-			return err
+		for _, session := range sessions {
+			if session.StartsAt == nil || !session.StartsAt.After(time.Now()) {
+				continue
+			}
+			err := deleteRSVPWithin(tx, session, user.ID, true)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("failed to release their spot in an upcoming session: %w", err)
+			}
 		}
 		user.MembershipStatus = models.MembershipRemoved
 		user.Role = models.RolePending
@@ -656,16 +662,24 @@ func (s *UserService) getMember(userID uuid.UUID) (*models.User, error) {
 	return &user, nil
 }
 
-// guardLastAdmin refuses a change that would leave the club with no admin. The
-// failure mode it prevents is unrecoverable through the UI: with no admin left,
-// nobody can promote one.
-func (s *UserService) guardLastAdmin(user *models.User, newRole models.UserRole) error {
-	if user.Role != models.RoleAdmin || newRole == models.RoleAdmin {
+const adminRosterLockKey int64 = 724359682
+
+// Take the roster guard before locking individual members so role changes and
+// removals cannot both decide another approved admin will remain.
+func lockAdminRoster(tx *gorm.DB) error {
+	return tx.Exec("SELECT pg_advisory_xact_lock(?)", adminRosterLockKey).Error
+}
+
+func validateRoleChange(tx *gorm.DB, user *models.User, newRole models.UserRole) error {
+	if newRole == models.RoleAdmin && !user.IsApproved() {
+		return errors.New("only an approved member can be made an admin")
+	}
+	if !user.IsApproved() || !user.IsAdmin() || newRole == models.RoleAdmin {
 		return nil
 	}
 
 	var others int64
-	if err := database.DB.Model(&models.User{}).
+	if err := tx.Model(&models.User{}).
 		Where("role = ? AND membership_status = ? AND id <> ?",
 			models.RoleAdmin, models.MembershipApproved, user.ID).
 		Count(&others).Error; err != nil {
@@ -673,32 +687,6 @@ func (s *UserService) guardLastAdmin(user *models.User, newRole models.UserRole)
 	}
 	if others == 0 {
 		return errors.New("this is the club's only admin — promote someone else first")
-	}
-	return nil
-}
-
-// cancelUpcomingRSVPs withdraws a member from every session still ahead of them,
-// promoting whoever was waiting behind them. Sessions already played are left
-// alone: they are history, and settlement may already have charged for them.
-func (s *UserService) cancelUpcomingRSVPs(userID uuid.UUID) error {
-	if s.rsvps == nil {
-		return nil
-	}
-
-	var sessionIDs []uuid.UUID
-	err := database.DB.Model(&models.RSVP{}).
-		Joins("JOIN sessions ON sessions.id = rsvps.session_id").
-		Where("rsvps.user_id = ? AND sessions.starts_at > ? AND sessions.status <> ?",
-			userID, time.Now(), models.SessionStatusCancelled).
-		Pluck("rsvps.session_id", &sessionIDs).Error
-	if err != nil {
-		return err
-	}
-
-	for _, sessionID := range sessionIDs {
-		if err := s.rsvps.DeleteRSVP(sessionID, userID, true); err != nil {
-			return fmt.Errorf("failed to release their spot in an upcoming session: %w", err)
-		}
 	}
 	return nil
 }

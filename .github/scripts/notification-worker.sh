@@ -76,7 +76,7 @@ gcloud run services add-iam-policy-binding "$NOTIFICATION_WORKER_SERVICE" --proj
   --member="serviceAccount:${NOTIFICATION_SCHEDULER_EMAIL}" --role=roles/run.invoker --quiet
 worker_url=$(gcloud run services describe "$NOTIFICATION_WORKER_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" --format='value(status.url)')
 [[ "$worker_url" == https://*.run.app ]] || { echo "Invalid private worker URL" >&2; exit 1; }
-scheduler_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='0 */12 * * *' --time-zone=UTC \
+scheduler_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='0 */8 * * *' --time-zone=UTC \
   --uri="${worker_url}/internal/notifications/run" --http-method=POST --oidc-service-account-email="$NOTIFICATION_SCHEDULER_EMAIL" \
   --oidc-token-audience="$NOTIFICATION_WORKER_AUDIENCE" --attempt-deadline=60s --max-retry-attempts=3 --quiet)
 ensure_scheduler_job() {
@@ -93,7 +93,7 @@ ensure_scheduler_job() {
 ensure_scheduler_job "$worker_job" "${scheduler_flags[@]}"
 # Separate execution records expose failed drain invocations and persistent
 # backlog independently; health never sends push or initializes a provider.
-health_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='2 */12 * * *' --time-zone=UTC \
+health_flags=(--project="$GCP_PROJECT_ID" --location="$GCP_REGION" --schedule='2 */8 * * *' --time-zone=UTC \
  --uri="${worker_url}/internal/notifications/health" --http-method=POST --oidc-service-account-email="$NOTIFICATION_SCHEDULER_EMAIL" \
  --oidc-token-audience="$NOTIFICATION_WORKER_AUDIENCE" --attempt-deadline=60s --max-retry-attempts=0 --quiet)
 ensure_scheduler_job "${NOTIFICATION_WORKER_SERVICE}-health" "${health_flags[@]}"

@@ -539,6 +539,9 @@ func seedRSVPs(
 		session := sessions[sessionKey]
 		for userKey, status := range plan {
 			user := users[userKey]
+			if !user.IsApproved() {
+				continue
+			}
 
 			var count int64
 			err := database.DB.Model(&models.RSVP{}).
@@ -580,11 +583,13 @@ func settlePlayedSession(
 ) error {
 	settlement := services.NewSettlementService(ledger)
 
-	live, err := settlement.LiveSettlementForSession(session.ID)
-	if err != nil {
-		return fmt.Errorf("checking for an existing settlement: %w", err)
+	var recorded int64
+	if err := database.DB.Model(&models.Settlement{}).Where("session_id = ?", session.ID).Count(&recorded).Error; err != nil {
+		return fmt.Errorf("checking for a seeded settlement: %w", err)
 	}
-	if live != nil {
+	// An existing reversal or an edited fixture membership belongs to the
+	// operator. Reruns keep that state instead of recreating the original charge.
+	if recorded > 0 || !users["admin"].IsApproved() || !users["admin"].IsAdmin() {
 		return nil
 	}
 
@@ -592,6 +597,9 @@ func settlePlayedSession(
 	for _, spec := range members {
 		if !spec.plays {
 			continue
+		}
+		if !users[spec.key].IsApproved() {
+			return nil
 		}
 		lines = append(lines, services.LineInput{
 			UserID: users[spec.key].ID,

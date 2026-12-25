@@ -4,7 +4,7 @@ Use these approved-admin operator workflows alongside the [ledger API contract](
 
 ## Record a withdrawal
 
-Record a settled refund or payout with `POST /api/admin/transactions/withdrawal`. Supply the member's `user_id`, a positive `amount_cents`, a short `description` from the payment record, and its effective `occurred_at` in RFC3339. The amount reduces both the member's balance and the club bank balance. Confirm the dated movement in the ledger and check the club position. If the response is lost, inspect the ledger before sending another request because this endpoint does not deduplicate submissions.
+Record a settled refund or payout with `POST /api/admin/transactions/withdrawal`. Supply a new UUID as `request_id`, the member's `user_id`, a positive `amount_cents`, a short `description` from the payment record, and its effective `occurred_at` in RFC3339. The amount reduces both the member's balance and the club bank balance. Confirm the dated movement in the ledger and check the club position. If the response is lost, retry the same payload with the same `request_id` to recover the original result. Use a new UUID for a separate withdrawal.
 
 Withdrawals stay on the operator API because they reflect money already paid out and may require manual bank reconciliation. A mistaken top-up uses the reviewed reversal workflow in Money.
 

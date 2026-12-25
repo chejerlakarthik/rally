@@ -89,7 +89,7 @@ func run() (runErr error) {
 	rsvpService := services.NewRSVPService()
 	// Removing a member gives their upcoming spots back, which is the RSVP
 	// service's job — it owns the session lock and the waitlist promotion.
-	userService := services.NewUserService(cfg.AdminEmail).WithRSVPs(rsvpService)
+	userService := services.NewUserService(cfg.AdminEmail)
 
 	// Refresh recurring sessions on startup
 	if err := sessionService.RefreshRecurringSessions(); err != nil {

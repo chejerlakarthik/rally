@@ -4,11 +4,13 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/weekday-masters/backend/internal/database"
 	"github.com/weekday-masters/backend/internal/models"
 	"github.com/weekday-masters/backend/internal/utils"
+	"gorm.io/gorm/clause"
 )
 
 // settlementFixture sets the club up the way it actually plays: one court, a
@@ -28,6 +30,7 @@ func newSettlementFixture(t *testing.T, stockUnits int, stockCents int64) *settl
 	_, sessionService, _ := newTestServices(t)
 	ledger := NewLedgerService()
 	admin := newUser(t, "admin")
+	promoteAdmin(t, &admin)
 
 	session, err := sessionService.CreateSession(CreateSessionInput{
 		Title:       "Tuesday Social",
@@ -956,20 +959,13 @@ func TestHourlyCountWithEarlyLeaverMiddleGuestAndComp(t *testing.T) {
 	assertBalanced(t)
 }
 
-// The advanced form must settle the same lines with or without a shuttle
-// count. The expense form's approved-member check must not leak into it, or a
-// preview the admin approved could fail to post.
 func TestCountedSettlementSettlesWhatItPreviewed(t *testing.T) {
 	f := newSettlementFixture(t, 10, 1200)
-	stayed := f.member(t, "stayed")
-	removed := f.member(t, "removed")
-	if err := database.DB.Model(&models.User{}).Where("id = ?", removed.ID).
-		Update("membership_status", models.MembershipRemoved).Error; err != nil {
-		t.Fatal(err)
-	}
+	player := f.member(t, "player")
+	guestPayer := f.member(t, "guest-payer")
 	count := 4
 	input := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID, ActualShuttles: &count,
-		Lines: []LineInput{{UserID: stayed.ID, InBase: true}, {UserID: removed.ID, InBase: true}}}
+		Lines: []LineInput{{UserID: player.ID, InBase: true}, {UserID: guestPayer.ID, InBase: true, GuestName: "Guest"}}}
 	preview, err := f.settlement.Preview(input)
 	if err != nil {
 		t.Fatal(err)
@@ -979,6 +975,21 @@ func TestCountedSettlementSettlesWhatItPreviewed(t *testing.T) {
 		t.Fatalf("previewed counted settlement failed to post: %v", err)
 	}
 	assertBalanced(t)
+}
+
+func TestSettlementPreviewRefusesInactiveSelectedMember(t *testing.T) {
+	f := newSettlementFixture(t, 10, 1200)
+	member := f.member(t, "former member")
+	if _, err := NewUserService("").RemoveMember(member.ID, f.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []*int{nil, ptrInt(4)} {
+		for _, guestName := range []string{"", "Guest"} {
+			_, err := f.settlement.Preview(SettleInput{SessionID: f.session.ID, ActualShuttles: count,
+				Lines: []LineInput{{UserID: member.ID, InBase: true, GuestName: guestName}}})
+			protocolErrorCode(t, err, string(CodeNotSettleable))
+		}
+	}
 }
 
 func TestSettleRefusesTheSameMemberTwice(t *testing.T) {
@@ -1051,4 +1062,50 @@ func TestHourlyEstimatedShuttlesFollowTime(t *testing.T) {
 	if preview.Totals.ShuttleUnits != 1 || preview.Totals.ShuttleCents != 100 {
 		t.Fatalf("totals: %+v", preview.Totals)
 	}
+}
+
+func TestSettlementRechecksMembershipAfterReview(t *testing.T) {
+	f := newSettlementFixture(t, 24, 10000)
+	member := f.member(t, "departing")
+	in := SettleInput{SessionID: f.session.ID, SettledBy: f.admin.ID,
+		Lines: []LineInput{{UserID: member.ID, InBase: true}}}
+	preview, err := f.settlement.Preview(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ExpectedPreview = preview.Fingerprint
+	gate := database.DB.Begin()
+	defer gate.Rollback()
+	var pid int
+	if err := gate.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&member, "id = ?", member.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := f.settlement.Settle(in)
+		done <- err
+	}()
+	foundationWaitForBlocker(t, pid)
+	if err := gate.Model(&member).Updates(map[string]any{"membership_status": models.MembershipRemoved, "role": models.RolePending}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		protocolErrorCode(t, err, string(CodeNotSettleable))
+	case <-time.After(5 * time.Second):
+		t.Fatal("settlement did not finish after removal")
+	}
+	if balance, err := f.ledger.BalanceOfUser(member.ID); err != nil || balance != 0 {
+		t.Fatalf("removed member balance = %d, err = %v", balance, err)
+	}
+	if posted, err := f.settlement.LiveSettlementForSession(f.session.ID); err != nil || posted != nil {
+		t.Fatalf("settlement posted after removal: %+v, err = %v", posted, err)
+	}
+	assertBalanced(t)
 }

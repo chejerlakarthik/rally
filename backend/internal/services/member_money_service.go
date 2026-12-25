@@ -130,18 +130,6 @@ func moneyInputError(message string) *LedgerError {
 	return newLedgerError("invalid_input", 400, message)
 }
 
-// MoneyReviewFingerprint is read-only. The type-specific preview supplies all
-// canonical inputs and relevant state from one snapshot; this helper does not
-// substitute for discovering/locking that state during confirmation.
-func MoneyReviewFingerprint(review json.RawMessage) (string, error) {
-	canonical, err := CanonicalMoneyPayload(review)
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(append([]byte("member-money-review:v1\n"), canonical...))
-	return hex.EncodeToString(digest[:]), nil
-}
-
 type moneyOperationRequest struct {
 	RequestID           uuid.UUID
 	ActorID             uuid.UUID

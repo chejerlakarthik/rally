@@ -2475,6 +2475,8 @@ paths:
         succeed. A failed write leaves the original settlement and money unchanged.
         A reason is required (reason_required); older clients may send it as
         description. The reversal is dated at the settlement's occurred_at.
+        Send request_id to get a replayable result. Reuse it with the same reason
+        and settlement version to recover the first response after a lost reply.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2484,6 +2486,7 @@ paths:
             schema:
               type: object
               properties:
+                request_id: { type: string, format: uuid }
                 reason: { type: string, minLength: 1, maxLength: 1000 }
                 description: { type: string, description: Accepted as the reason when reason is absent. }
       responses:

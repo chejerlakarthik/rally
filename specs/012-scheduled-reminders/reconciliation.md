@@ -1,19 +1,17 @@
 # Scheduled-reminder draft and notification release overlap
 
-Recorded 14 November 2026. The original `spec.md` and requirements checklist were
-copied byte-for-byte from the untracked files in
-`/Users/karthikchejerla/git/weekday-masters/specs/012-scheduled-reminders/`.
-The originals remain untouched. A passed specification-quality checklist is not
-evidence that implementation or deployment is complete.
+This is the 14 November 2026 comparison of the scheduled-reminder draft and
+notification releases R3 and R4. Those releases shipped. Use [spec 011](../011-notification-delivery/spec.md)
+for recipient and reminder policy and the [deployment guide](../../DEPLOY.md#private-notification-worker)
+for the current scheduler and operational checks.
 
 ## Implementation to reuse
 
 Issue #99 asks for reminder execution independent of an idle/scaled-to-zero API.
 Notification R3 (#89) already contains the intended private scheduled worker,
 durable outbox and fenced per-device dispatcher. R4 (#90) adds persistent RSVP
-reminder scanning and replaces the legacy scheduler. They are open PRs, not
-shipped acceptance evidence. Reconcile and finish those releases rather than
-create a second worker, outbox or delivery identity.
+reminder scanning and replaces the legacy scheduler. The mapping below records
+where those requirements landed.
 
 - FR-001/002/008/009/010/012: map to R3 worker invocation, device retention,
   monitoring and operational guide. Inspect `.github/scripts/notification-worker.sh`
@@ -33,33 +31,28 @@ create a second worker, outbox or delivery identity.
   tests/services. Link their exact acceptance criteria to executed tests before
   closing issues; shared implementation alone is not proof of completion.
 
-## Policy differences to resolve explicitly
+## How the draft differed from the shipped policy
 
 1. **Timing:** the draft preserves legacy 24h/12h session reminders plus a 6h
    deadline alert. R4 instead implements 96h/60h RSVP reminders for members with
-   no response, bounded by stored deadlines. Current main's initial deadline
-   default is 50 elapsed hours. Do not implement both timing systems. Record the
-   accepted issue #81/R4 policy as a superseding decision if that is the intended
-   scope, while retaining the original draft as historical context.
+   no response, bounded by stored deadlines. The initial deadline default is
+   50 elapsed hours. Spec 011 records the policy delivered by issue #81 and R4.
 2. **Pause/resume:** draft FR-006 says suppression must not consume an identity
    that prevents later eligible delivery. R3/R4 explicitly preserve suppressed
    origin/publication without replay after a pause lifts (for example
    `TestDeliverySuppressedOriginNeverReplaysAfterPauseLift` and
-   `TestRSVPScannerPausedPublicationDoesNotReplayOnResume`). This is a product
-   behavior difference, not a deduplication implementation detail. Do not silently
-   mark both contracts satisfied.
+   `TestRSVPScannerPausedPublicationDoesNotReplayOnResume`). A suppressed
+   publication retains its historical record after a pause lifts.
 3. **Catch-up:** the draft describes useful-window catch-up generally; R4 uses
-   rollout cutoff and latest-useful-stage behavior. Check each missed-run and
-   newly-created-session scenario against those semantics.
-4. **Uncertain acceptance:** preserve the no-automatic-resubmission rule for an
-   ambiguous provider attempt. Known failures eligible for a bounded retry are
-   distinct from uncertain outcomes. Verify per-device scope in #97 assertions.
+   a rollout cutoff and publishes only the latest useful stage after a missed run.
+4. **Uncertain acceptance:** an ambiguous provider attempt is recorded without
+   automatic resubmission. A known transient failure can receive a bounded retry.
 
-These differences need a recorded scope decision when #99 is reconciled with
-R3/R4. They do not block R2 device-setup integration, which adds no new reminder
-timing or catch-up policy. This document does not change either policy.
+R3 and R4 shipped the spec 011 policy. The checklist below records the
+validation proposed at the November review. See the current deployment guide
+for operational verification.
 
-## Completion evidence still required
+## Historical validation checklist
 
 - [ ] Map the four policy differences above to an explicit agreed contract.
 - [ ] Run relevant tests on the rebased R3/R4 release heads with a disposable DB.

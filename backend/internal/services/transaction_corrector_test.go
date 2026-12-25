@@ -1338,3 +1338,8 @@ func TestConcurrentTopupAmendAndReversePostOneInverse(t *testing.T) {
 		t.Fatalf("ledger does not reconcile: %+v (%v)", position, err)
 	}
 }
+
+func (f SharedExpenseFields) input() SharedExpenseInput {
+	return SharedExpenseInput{Description: f.Description, OccurredOn: f.OccurredOn, TotalCents: f.TotalCents,
+		PayerUserID: f.PayerUserID, SplitMethod: f.SplitMethod, Participants: f.Participants}
+}

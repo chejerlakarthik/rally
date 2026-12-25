@@ -23,6 +23,7 @@ func importedHistoryFixture(t *testing.T) (*SettlementService, models.User) {
 	if err := database.DB.Where("email = ?", "alice@example.test").First(&alice).Error; err != nil {
 		t.Fatal(err)
 	}
+	promoteAdmin(t, &alice)
 	return NewSettlementService(NewLedgerService()), alice
 }
 

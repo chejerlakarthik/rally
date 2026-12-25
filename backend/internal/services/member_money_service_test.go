@@ -327,18 +327,14 @@ func TestMoneyOperationDistinctReservationsSerializeOriginal(t *testing.T) {
 	}
 }
 
-func TestMoneyOperationCanonicalPayloadAndFingerprint(t *testing.T) {
-	first, err := MoneyReviewFingerprint(json.RawMessage(`{"balance_cents":100,"members":["Alex","Bea"]}`))
+func TestMoneyOperationCanonicalPayload(t *testing.T) {
+	first, err := CanonicalMoneyPayload(json.RawMessage(`{"balance_cents":100,"members":["Alex","Bea"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := MoneyReviewFingerprint(json.RawMessage("{\n\"members\":[\"Alex\",\"Bea\"],\"balance_cents\":100}"))
-	if err != nil || first != second {
-		t.Fatalf("equivalent fingerprint differs: %v", err)
-	}
-	changed, err := MoneyReviewFingerprint(json.RawMessage(`{"balance_cents":101,"members":["Alex","Bea"]}`))
-	if err != nil || changed == first {
-		t.Fatal("changed reviewed balance did not change fingerprint")
+	second, err := CanonicalMoneyPayload(json.RawMessage("{\n\"members\":[\"Alex\",\"Bea\"],\"balance_cents\":100}"))
+	if err != nil || string(first) != string(second) {
+		t.Fatalf("equivalent JSON compiled differently: %s and %s (%v)", first, second, err)
 	}
 	for _, raw := range []string{`{"x":1,"x":2}`, `{"x":{"y":1,"y":2}}`, `{"cents":1.0}`, `{"cents":1e2}`, `{"cents":4503599627370496}`, `{"cents":-4503599627370496}`, `[]`, `{} {}`, `{"x":`} {
 		if _, err := CanonicalMoneyPayload(json.RawMessage(raw)); err == nil {
